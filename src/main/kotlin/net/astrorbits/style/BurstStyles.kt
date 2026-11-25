@@ -37,7 +37,9 @@ object RadialBurst : ParticleStyle {
 		val shellBias: Float,
 		val bobAmplitude: Float,
 		val bobPeriod: Float,
-	) : BoundStyle
+	) : BoundStyle {
+		internal val coneSampler = if (cone >= 179.9f) null else StyleMath.ConeSampler(axis, cone * DEG_TO_RAD)
+	}
 
 	override fun bind(binder: Binder): BoundStyle = Params(
 		speed = binder.num("speed"),
@@ -55,7 +57,7 @@ object RadialBurst : ParticleStyle {
 		val dir = FloatArray(3)
 		val pos = FloatArray(3)
 		val offset = FloatArray(3)
-		val halfAngle = params.cone * DEG_TO_RAD
+		val cone = params.coneSampler
 		val speedBase = params.speed.at(age)
 		val bobAmplitude = params.bobAmplitude
 		val bobPeriod = params.bobPeriod
@@ -65,8 +67,8 @@ object RadialBurst : ParticleStyle {
 			val local = age - EmissionMath.birth(effect.emission, seed, i, effect.count)
 			if (local <= 0f || local >= life) continue
 
-			if (params.cone >= 179.9f) StyleMath.sphereInto(dir, seed, i)
-			else StyleMath.coneInto(dir, params.axis, halfAngle, seed, i)
+			if (cone == null) StyleMath.sphereInto(dir, seed, i)
+			else cone.sampleInto(dir, seed, i)
 
 			val speed = speedBase *
 				(1f + params.speedJitter * HashRandom.signed(seed, Streams.SPEED, i)) *

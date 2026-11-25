@@ -26,22 +26,22 @@ object StyleMath {
 		out[2] = z
 	}
 
-	fun coneInto(out: FloatArray, axis: Vec3, halfAngleRad: Float, seed: Long, index: Int) {
-		if (halfAngleRad >= PI.toFloat() - 0.001f) {
-			sphereInto(out, seed, index)
-			return
+	internal class ConeSampler(private val axis: Vec3, halfAngleRad: Float) {
+		private val cosLimit = cos(halfAngleRad.toDouble())
+		private val basis = orthoBasis(axis)
+
+		fun sampleInto(out: FloatArray, seed: Long, index: Int) {
+			val cosTheta = 1.0 + HashRandom.unit(seed, Streams.DIR, index, 0) * (cosLimit - 1.0)
+			val theta = acos(cosTheta.coerceIn(-1.0, 1.0))
+			val phi = HashRandom.unit(seed, Streams.DIR, index, 1) * 2.0 * PI
+			val (e1, e2) = basis
+			val sinTheta = sin(theta)
+			val cx = cos(phi) * sinTheta
+			val sx = sin(phi) * sinTheta
+			out[0] = (axis.x * cosTheta + e1.x * cx + e2.x * sx).toFloat()
+			out[1] = (axis.y * cosTheta + e1.y * cx + e2.y * sx).toFloat()
+			out[2] = (axis.z * cosTheta + e1.z * cx + e2.z * sx).toFloat()
 		}
-		val cosLimit = cos(halfAngleRad.toDouble())
-		val cosTheta = 1.0 + HashRandom.unit(seed, Streams.DIR, index, 0) * (cosLimit - 1.0)
-		val theta = acos(cosTheta.coerceIn(-1.0, 1.0))
-		val phi = HashRandom.unit(seed, Streams.DIR, index, 1) * 2.0 * PI
-		val (e1, e2) = orthoBasis(axis)
-		val sinTheta = sin(theta)
-		val cx = cos(phi) * sinTheta
-		val sx = sin(phi) * sinTheta
-		out[0] = (axis.x * cosTheta + e1.x * cx + e2.x * sx).toFloat()
-		out[1] = (axis.y * cosTheta + e1.y * cx + e2.y * sx).toFloat()
-		out[2] = (axis.z * cosTheta + e1.z * cx + e2.z * sx).toFloat()
 	}
 
 	fun orthoBasis(axis: Vec3): Pair<Vec3, Vec3> {

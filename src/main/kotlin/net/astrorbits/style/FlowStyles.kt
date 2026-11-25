@@ -32,7 +32,12 @@ object Fountain : ParticleStyle {
 		val speed: BoundNumber,
 		val speedJitter: Float,
 		val nozzleRadius: Float,
-	) : BoundStyle
+	) : BoundStyle {
+		internal val coneSampler = StyleMath.ConeSampler(
+			if (axis.lengthSqr() < 1e-9) Vec3(0.0, 1.0, 0.0) else axis.normalize(),
+			spread * DEG,
+		)
+	}
 
 	override fun bind(binder: Binder): BoundStyle = Params(
 		axis = binder.vec3("axis"),
@@ -44,11 +49,9 @@ object Fountain : ParticleStyle {
 
 	override fun sample(effect: BoundEffect, origin: Vec3, seed: Long, age: Float, out: ParticleBuffer) {
 		val params = effect.styleParams as Params
-		val axis = if (params.axis.lengthSqr() < 1e-9) Vec3(0.0, 1.0, 0.0) else params.axis.normalize()
 		val dir = FloatArray(3)
 		val pos = FloatArray(3)
 		val offset = FloatArray(3)
-		val halfAngle = params.spread * DEG
 
 		for (i in 0 until effect.count) {
 			val birth = EmissionMath.birth(effect.emission, seed, i, effect.count)
@@ -57,7 +60,7 @@ object Fountain : ParticleStyle {
 			val life = EmissionMath.lifetime(effect.emission, seed, i)
 			if (local >= life) continue
 
-			StyleMath.coneInto(dir, axis, halfAngle, seed, i)
+			params.coneSampler.sampleInto(dir, seed, i)
 			val speed = params.speed.at(birth) * (1f + params.speedJitter * HashRandom.signed(seed, Streams.SPEED, i))
 			StyleMath.jitterInto(offset, params.nozzleRadius, seed, i)
 			StyleMath.posInto(
