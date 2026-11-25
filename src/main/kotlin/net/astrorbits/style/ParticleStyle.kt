@@ -122,6 +122,9 @@ class Binder(
 
 	fun num(name: String, default: Float): BoundNumber = bindNumber(params.get(name), default, name)
 
+	fun numOrNull(name: String): BoundNumber? =
+		params.get(name)?.takeUnless { it.isJsonNull }?.let { bindNumber(it, defaultNumber(name), name) }
+
 	fun number(name: String): Float = clamp(name, num(name).at(0f))
 
 	fun number(name: String, default: Float): Float = clamp(name, num(name, default).at(0f))
@@ -241,15 +244,16 @@ class Binder(
 	}
 }
 
-class BoundSplash(
+class BoundSplash @JvmOverloads constructor(
 	val color: Int,
 	val count: Int,
 	val size: Float,
 	val speed: Float,
 	val life: Float,
+	val gradient: ColorGradient? = null,
 )
 
-class BoundEffect(
+class BoundEffect @JvmOverloads constructor(
 	val definition: EffectDefinition,
 	val style: ParticleStyle,
 	val count: Int,
@@ -262,11 +266,12 @@ class BoundEffect(
 	/** 轨迹 RGB；0 表示继承 appearance.color。 */
 	val trailColor: Int,
 	val splash: BoundSplash?,
+	val trailGradient: ColorGradient? = null,
 ) {
 	/** 采样各年龄的粒子位置，取最大距离外扩 1 格，避免飞得远的样式被提前剔除。 */
 	fun withLifetime(lifetime: Float): BoundEffect = BoundEffect(
 		definition, style, count, duration, emission.copy(lifetime = lifetime),
-		appearance, physics, styleParams, trail, trailColor, splash,
+		appearance, physics, styleParams, trail, trailColor, splash, trailGradient,
 	)
 
 	val radius: Float = boundsRadius()
@@ -335,6 +340,7 @@ object EffectBinder {
 			styleParams = styleParams,
 			trail = definition.trail,
 			trailColor = definition.trail?.color?.let { parseColor(it, 0) } ?: 0,
+			trailGradient = binder.gradient(definition.trail?.colorByAge),
 			splash = definition.splash?.let {
 				BoundSplash(
 					color = it.color?.let { color -> parseColor(color, 0xFFFFC84D.toInt()) } ?: 0xFFFFC84D.toInt(),
@@ -342,6 +348,7 @@ object EffectBinder {
 					size = it.size,
 					speed = it.speed,
 					life = it.life,
+					gradient = binder.gradient(it.colorByAge),
 				)
 			},
 		)

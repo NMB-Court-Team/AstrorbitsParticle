@@ -19,6 +19,7 @@
 	const numbers = (name, values, doc) => ({ name, kind: 'numberList', default: values, doc, range: '' });
 	const texts = (name, values, doc) => ({ name, kind: 'stringList', default: values, doc, range: '' });
 	const color = (name, doc) => ({ name, kind: 'color', default: null, doc, range: '' });
+	const gradient = (name, doc) => ({ name, kind: 'gradient', default: null, doc, range: '' });
 
 	function schemaOf(list) {
 		const map = new Map();
@@ -305,7 +306,8 @@
 		accent: '#b388ff',
 		summary: '沿平面圆环向外扩张，可切成扇环',
 		schema: schemaOf([
-			vec('planeNormal', 0, 1, 0, '环所在平面的法线'),
+			vec('planeNormal', 0, 1, 0, '环面法线，沿 Y 得到水平环，沿 X 或 Z 得到竖直环'),
+			num('radius', null, '直接指定环半径（块），可写表达式，缺省时按 radius0 和 speed 扩张', '0..64', 0, 64),
 			num('speed', 6, '径向速度（块/秒）', '0..64', 0, 64),
 			num('speedJitter', 0.08, '粒子之间的速度差异比例', '0..1', 0, 1),
 			num('thickness', 0, '沿法线的环厚度（块）', '0..8', 0, 8),
@@ -319,6 +321,7 @@
 				planeNormal: b.vec3('planeNormal'), speed: b.num('speed'), speedJitter: b.number('speedJitter'),
 				thickness: b.number('thickness'), radius0: b.number('radius0'), even: b.bool('even'),
 				angleJitter: b.number('angleJitter'), arc: b.number('arc'),
+				radius: b.params.radius == null ? null : b.num('radius', 0),
 			};
 		},
 		sample(effect, origin, rand, age, out) {
@@ -327,7 +330,8 @@
 				? [0, 1, 0] : C.vnorm(p.planeNormal[0], p.planeNormal[1], p.planeNormal[2]);
 			C.orthoBasis(normal, _basis);
 			const arcRad = p.arc * C.DEG;
-			const speedBase = p.speed.at(age);
+			const radius = p.radius ? Math.min(64, Math.max(0, p.radius.at(age))) : p.radius0;
+			const speedBase = p.radius ? 0 : p.speed.at(age);
 			const last = Math.max(effect.count - 1, 1);
 			for (let i = 0; i < effect.count; i++) {
 				const life = C.EmissionMath.lifetime(effect.emission, rand, i);
@@ -340,9 +344,9 @@
 				const dz = _basis[2] * Math.cos(angle) + _basis[5] * Math.sin(angle);
 				const speed = speedBase * (1 + p.speedJitter * rand.signed(C.Streams.SPEED, i));
 				const thickness = p.thickness * (rand.unit(C.Streams.RADIUS, i) - 0.5);
-				const sx = origin[0] + dx * p.radius0 + normal[0] * thickness;
-				const sy = origin[1] + dy * p.radius0 + normal[1] * thickness;
-				const sz = origin[2] + dz * p.radius0 + normal[2] * thickness;
+				const sx = origin[0] + dx * radius + normal[0] * thickness;
+				const sy = origin[1] + dy * radius + normal[1] * thickness;
+				const sz = origin[2] + dz * radius + normal[2] * thickness;
 				C.posInto(_pos, sx, sy, sz, dx * speed, dy * speed, dz * speed,
 					effect.physics.gravity, effect.physics.drag, effect.physics.wind, local);
 				C.emit(effect, rand, i, age, local / life, _pos[0], _pos[1], _pos[2], out);
@@ -522,6 +526,7 @@
 			vec('velocity', 0, 5, 0, '主体初速度（块/秒）'),
 			num('headScale', 3, '主体尺寸相对 appearance.size 的倍数', '0.1..16', 0.1, 16),
 			color('headColor', '主体颜色，缺省用 appearance.color'),
+			gradient('headColorByAge', '彗星主体按播放进度取色，覆盖 headColor'),
 			int('tailCount', 90, '尾迹粒子数，总粒子数为 1 加该值', '0..1024', 0, 1024),
 			num('tailLag', 1.2, '尾迹最长滞后时间（秒）', '0.01..16', 0.01, 16),
 			num('tailSpread', 0.65, '尘埃最大扩散半径（块）', '0..16', 0, 16),
@@ -533,6 +538,7 @@
 			return {
 				velocity: b.vec3('velocity'), headScale: b.number('headScale'),
 				headColor: b.colorOrNull('headColor') || 0,
+				headGradient: b.gradient('headColorByAge'),
 				tailCount: Math.max(0, b.int('tailCount')), tailLag: b.number('tailLag'),
 				tailSpread: b.number('tailSpread'), tailSpreadGrowth: b.number('tailSpreadGrowth'),
 				tailWobble: b.number('tailWobble'), tailFade: b.number('tailFade'),
@@ -549,7 +555,8 @@
 			const u = Math.min(1, Math.max(0, age / effect.duration));
 			C.posInto(_pos, origin[0], origin[1], origin[2], p.velocity[0], p.velocity[1], p.velocity[2],
 				effect.physics.gravity, effect.physics.drag, effect.physics.wind, age);
-			C.emit(effect, rand, 0, age, u, _pos[0], _pos[1], _pos[2], out, p.headScale, 1, p.headColor);
+			const headColor = p.headGradient ? (p.headGradient.at(u) | 0xff000000) >>> 0 : p.headColor;
+			C.emit(effect, rand, 0, age, u, _pos[0], _pos[1], _pos[2], out, p.headScale, 1, headColor);
 			const f = Math.fround;
 			for (let j = 1; j <= p.tailCount; j++) {
 				const slot = f((j - 0.5) / p.tailCount);
@@ -795,7 +802,7 @@
 	function defaultParams(style) {
 		const out = {};
 		for (const spec of style.schema.params) {
-			if (spec.kind === 'color') continue;
+			if (spec.default === null) continue;
 			if (spec.kind === 'vector') { out[spec.name] = spec.default.slice(); continue; }
 			if (spec.kind === 'numberList') { out[spec.name] = spec.default.slice(); continue; }
 			if (spec.kind === 'stringList') { out[spec.name] = spec.default.slice(); continue; }

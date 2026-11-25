@@ -185,6 +185,7 @@
 					sizeScale: num('sizeScale', base.sizeScale, 0, 1),
 					alphaScale: num('alphaScale', base.alphaScale, 0, 1),
 					color: t.color === undefined ? null : t.color,
+					colorByAge: t.colorByAge ?? null,
 					effect: null,
 					life: num('life', base.life, 0, 8),
 					speed: num('speed', base.speed, 0, 32),
@@ -207,6 +208,7 @@
 				sizeScale: clamp(flt(t, 'sizeScale', 0.8), 0, 1),
 				alphaScale: clamp(flt(t, 'alphaScale', 0.7), 0, 1),
 				color: t.color === undefined ? null : t.color,
+				colorByAge: t.colorByAge ?? null,
 				life: clamp(flt(t, 'life', 0), 0, 8),
 				speed: clamp(flt(t, 'speed', 0), 0, 32),
 				inherit: clamp(flt(t, 'inherit', 0), 0, 1),
@@ -223,6 +225,7 @@
 		} else if (sp && boolv(sp, 'enabled', true)) {
 			splash = {
 				color: sp.color === undefined ? null : sp.color,
+				colorByAge: sp.colorByAge ?? null,
 				count: clamp(integer(sp, 'count', 4), 1, 16),
 				size: clamp(flt(sp, 'size', 0.12), 0.01, 1),
 				speed: clamp(flt(sp, 'speed', 1.2), 0, 8),
@@ -348,12 +351,14 @@
 			if (def.trail.drag) out.trail.drag = def.trail.drag;
 			if (def.trail.gravity) out.trail.gravity = def.trail.gravity;
 			if (def.trail.color !== null) out.trail.color = def.trail.color;
+			if (def.trail.colorByAge != null) out.trail.colorByAge = def.trail.colorByAge;
 			if (def.trail.effect) out.trail.effect = definitionToJson(def.trail.effect);
 		}
 		if (def.splash) {
 			out.splash = { enabled: true, count: def.splash.count, size: def.splash.size,
 				speed: def.splash.speed, life: def.splash.life };
 			if (def.splash.color !== null) out.splash.color = def.splash.color;
+			if (def.splash.colorByAge != null) out.splash.colorByAge = def.splash.colorByAge;
 		} else if (def.style === RAIN_STYLE) {
 			out.splash = { enabled: false };
 		}
@@ -423,10 +428,12 @@
 		if (a.spin !== null && !sameNumber(a.spin, 0)) appearance.spin = a.spin;
 		if (Object.keys(appearance).length) out.appearance = appearance;
 
-		if (def.trail) {
+		if (def.trail?.effect) {
+			const { interval, cap, effect } = def.trail;
+			out.trail = { enabled: true, interval, cap, effect: definitionToJson(effect) };
+		} else if (def.trail) {
 			const t = def.trail;
 			const trail = { enabled: true };
-			if (t.effect) return { enabled: true, interval: t.interval, cap: t.cap, effect: definitionToJson(t.effect) };
 			if (t.mode !== 'time') trail.mode = t.mode;
 			if (!sameNumber(t.interval, 0.1)) trail.interval = t.interval;
 			if (!sameNumber(t.distance, 0.5)) trail.distance = t.distance;
@@ -437,6 +444,7 @@
 			if (!sameNumber(t.sizeScale, 0.8)) trail.sizeScale = t.sizeScale;
 			if (!sameNumber(t.alphaScale, 0.7)) trail.alphaScale = t.alphaScale;
 			if (t.color !== null) trail.color = t.color;
+			if (t.colorByAge != null) trail.colorByAge = t.colorByAge;
 			if (t.life) trail.life = t.life;
 			if (t.speed) trail.speed = t.speed;
 			if (t.inherit) trail.inherit = t.inherit;
@@ -449,6 +457,7 @@
 			const sp = def.splash;
 			const splash = { enabled: true };
 			if (sp.color !== null) splash.color = sp.color;
+			if (sp.colorByAge != null) splash.colorByAge = sp.colorByAge;
 			if (sp.count !== 4) splash.count = sp.count;
 			if (!sameNumber(sp.size, 0.12)) splash.size = sp.size;
 			if (!sameNumber(sp.speed, 1.2)) splash.speed = sp.speed;
@@ -517,12 +526,14 @@
 			styleParams,
 			trail: definition.trail,
 			trailColor: definition.trail && definition.trail.color !== null ? C.parseColor(definition.trail.color, 0) : 0,
+			trailGradient: S.parseGradient(definition.trail?.colorByAge),
 			splash: definition.splash ? {
 				color: definition.splash.color === null ? 0xffffc84d : C.parseColor(definition.splash.color, 0xffffc84d),
 				count: definition.splash.count,
 				size: definition.splash.size,
 				speed: definition.splash.speed,
 				life: definition.splash.life,
+				gradient: S.parseGradient(definition.splash.colorByAge),
 			} : null,
 		};
 		bound.radius = undefined;
@@ -900,7 +911,7 @@
 				const alpha = state.alpha[index] * (1 + (trail.alphaScale - 1) * u);
 				if (alpha <= 0.004) continue;
 				out.push(state.x[index], state.y[index], state.z[index], size, alpha,
-					C.withAlpha(this.trailColorOr(state.argb[index]), alpha), -1);
+					C.withAlpha(this.trailColorOr(state.argb[index], u), alpha), -1);
 			}
 		}
 
@@ -985,7 +996,7 @@
 						hist.y[i] + this.trailOffset[1] * radius,
 						hist.z[i] + this.trailOffset[2] * radius,
 						hist.size[i] * sizeScale, alpha,
-						C.withAlpha(this.trailColorOr(hist.argb[i]), alpha), id,
+						C.withAlpha(this.trailColorOr(hist.argb[i], this.trailProgress(segment)), alpha), id,
 					);
 				}
 			}
@@ -1063,7 +1074,7 @@
 								}
 								out.push(px + ox, py + oy, pz + oz,
 									this.trailScratch.size[i] * this.trailSizeMul[segment + 1], alpha,
-									C.withAlpha(this.trailColorOr(this.trailScratch.argb[i]), alpha), id);
+									C.withAlpha(this.trailColorOr(this.trailScratch.argb[i], this.trailProgress(segment + 1)), alpha), id);
 							}
 							segment++;
 							if (out.count >= limit) { this.trailEmitted[slot] = segment; hitLimit = true; break; }
@@ -1094,7 +1105,7 @@
 						px += this.trailOffset[0]; py += this.trailOffset[1]; pz += this.trailOffset[2];
 					}
 					out.push(px, py, pz, hist.size[i] * sizeScale, alpha,
-						C.withAlpha(this.trailColorOr(hist.argb[i]), alpha), hist.ids[i]);
+						C.withAlpha(this.trailColorOr(hist.argb[i], this.trailProgress(segment)), alpha), hist.ids[i]);
 				}
 			}
 		}
@@ -1157,8 +1168,12 @@
 			return Math.floor(age * this.playScale / this.bound.duration);
 		}
 
-		trailColorOr(source) {
-			return this.bound.trailColor === 0 ? source : ((this.bound.trailColor & 0x00ffffff) | 0xff000000) >>> 0;
+		trailProgress(segment) {
+			return (segment - 1) / Math.max(1, this.trailCap - 1);
+		}
+
+		trailColorOr(source, progress) {
+			return this.bound.trailGradient?.at(progress) ?? (this.bound.trailColor || source);
 		}
 
 		rotate(out) {
@@ -1249,14 +1264,15 @@
 				if (!this.splashActive[slot]) continue;
 				const a = age - this.splashSpawn[slot];
 				if (a < 0 || a >= splash.life) { this.splashActive[slot] = 0; continue; }
-				const alpha = clamp(1 - a / splash.life, 0, 1);
+				const progress = a / splash.life;
+				const alpha = clamp(1 - progress, 0, 1);
 				out.push(
 					this.splashX[slot] + this.splashVX[slot] * a,
 					this.splashY[slot] + this.splashVY[slot] * a + 0.5 * SPLASH_GRAVITY * a * a,
 					this.splashZ[slot] + this.splashVZ[slot] * a,
 					splash.size * (1 - 0.25 * a / splash.life),
 					alpha,
-					C.withAlpha(splash.color, alpha),
+					C.withAlpha(splash.gradient?.at(progress) ?? splash.color, alpha),
 					-1,
 				);
 			}

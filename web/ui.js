@@ -1609,7 +1609,8 @@
 		let stops = (opts.value || []).map((s) => [Number(s[0]), String(s[1])]);
 
 		function emit() {
-			opts.onChange(stops.length >= 2 ? stops.map((s) => [Math.round(s[0] * 1000) / 1000, s[1]]) : null);
+			opts.onChange(stops.length >= 2
+				? stops.map((s) => [Math.round(s[0] * 1000) / 1000, s[1]]).sort((a, b) => a[0] - b[0]) : null);
 			commit();
 		}
 
@@ -1635,6 +1636,17 @@
 		}
 
 		render();
+		return { el: wrap };
+	}
+
+	function optionalGradientControl(value, onChange, base) {
+		const enabled = Array.isArray(value) && value.length >= 2;
+		const toggle = toggleControl({ value: enabled, text: enabled ? '开' : '关', onChange: (on) => {
+			onChange(on ? [[0, base], [1, '#72AEFF']] : null);
+			refreshSections();
+		} });
+		const wrap = h('div', {}, toggle.el);
+		if (enabled) wrap.append(gradientControl({ value, onChange }).el);
 		return { el: wrap };
 	}
 
@@ -2254,6 +2266,11 @@
 					onChange: (v) => { t.color = v; },
 				})).el);
 			}
+			if (!t.effect) {
+				const doc = t.mode === 'spawn' ? '按轨迹粒子自身年龄取色。' : '从靠近源粒子的第一段向最远一段渐变。';
+				body.append(row('颜色渐变', doc, optionalGradientControl(t.colorByAge,
+					(v) => { t.colorByAge = v; }, useColor ? t.color : '#FFFFFF')).el);
+			}
 			body.append(h('div', { class: 'sub-note' },
 				h('b', {}, '预算 '), `轨迹段数 × 源粒子数，单特效上限 ${Fx.MAX_TRAIL_PARTICLES} 段。`));
 		},
@@ -2281,6 +2298,8 @@
 			if (useColor) {
 				body.append(row('颜色', '', colorControl({ value: s.color, onChange: (v) => { s.color = v; } })).el);
 			}
+			body.append(row('颜色渐变', '按溅射粒子自身年龄取色。', optionalGradientControl(s.colorByAge,
+				(v) => { s.colorByAge = v; }, useColor ? s.color : '#FFC84D')).el);
 			body.append(row('数量', '每次碰撞生成几颗（1..16）。', numControl({
 				value: s.count, min: 1, max: 16, integer: true, step: 1,
 				onChange: (v) => { s.count = v; },
@@ -2341,6 +2360,13 @@
 						step: 0.1,
 						onChange: (v) => setParam(spec.name, v),
 					});
+					if (style.id === 'astrorbitsparticle:ring_burst' && spec.name === 'planeNormal') {
+						const planes = [['水平', [0, 1, 0]], ['竖直 XY', [0, 0, 1]], ['竖直 YZ', [1, 0, 0]]];
+						const shortcuts = h('div', { class: 'seg' }, planes.map(([label, normal]) => h('button', {
+							onclick: () => { setParam(spec.name, normal); commit({ structure: true }); },
+						}, label)));
+						control = { el: h('div', {}, shortcuts, control.el) };
+					}
 				} else if (spec.kind === 'numberList') {
 					control = vecControl({
 						value: Array.isArray(current) ? current : spec.default,
@@ -2359,6 +2385,18 @@
 						value: Number(current), min: spec.min, max: spec.max, integer: true, step: 1,
 						onChange: (v) => setParam(spec.name, v),
 					});
+				} else if (spec.kind === 'gradient') {
+					control = optionalGradientControl(current, (v) => setParam(spec.name, v ?? undefined), '#FFFFFF');
+				} else if (spec.kind === 'number' && spec.default === null) {
+					const enabled = current != null;
+					const toggle = toggleControl({ value: enabled, text: enabled ? '指定' : '按初始半径扩张', onChange: (on) => {
+						setParam(spec.name, on ? (params.radius0 || 4) : undefined);
+						refreshSections();
+					} });
+					const wrap = h('div', {}, toggle.el);
+					if (enabled) wrap.append(numControl({ value: current, min: spec.min, max: spec.max,
+						allowExpr: true, step: 0.1, onChange: (v) => setParam(spec.name, v) }).el);
+					control = { el: wrap };
 				} else if (spec.kind === 'color') {
 					const inherit = current === undefined || current === null;
 					control = h('div', { style: 'display:flex;flex-direction:column;gap:3px;width:100%' },

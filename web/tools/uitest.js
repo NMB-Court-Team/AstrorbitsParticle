@@ -36,6 +36,16 @@ const SCRIPT = `(async () => {
 		const styleId = S.state.def.style;
 		const rows = document.querySelectorAll('.section[data-section="params"] .row').length;
 		check('style ' + styleId.split(':')[1], styleId === card.dataset.style && rows > 0 && S.state.problems.length === 0, rows + ' rows');
+		if (styleId === 'astrorbitsparticle:ring_burst') {
+			const labels = Array.from(document.querySelectorAll('.section[data-section="params"] .row-label'));
+			const normalRow = labels.find((label) => label.textContent === 'planeNormal').closest('.row');
+			Array.from(normalRow.querySelectorAll('button')).find((button) => button.textContent === '竖直 XY').click();
+			check('ring plane shortcut updates the normal', S.state.def.params.planeNormal.join(',') === '0,0,1');
+			const radiusRow = Array.from(document.querySelectorAll('.section[data-section="params"] .row'))
+				.find((row) => row.querySelector('.row-label').textContent === 'radius');
+			radiusRow.querySelector('input[type="checkbox"]').click();
+			check('ring radius is optional and can be enabled', Number.isFinite(S.state.def.params.radius));
+		}
 	}
 
 	// 模板库 → 点第一个模板
@@ -566,6 +576,30 @@ const SCRIPT = `(async () => {
 	check('rain has no stretch', !rainDef.appearance.stretch, rainDef.appearance.stretch);
 	check('rain splash is single', rainDef.splash && rainDef.splash.count === 1, rainDef.splash && rainDef.splash.count);
 	const Fx = window.APEffect;
+	const ring = Fx.parseDefinition({ style: 'astrorbitsparticle:ring_burst', duration: 4,
+		emission: { count: 16, lifetime: 4, lifetimeJitter: 0 }, physics: { gravity: 0 },
+		params: { planeNormal: [0, 0, 3], radius: '2+t', radius0: 50, speed: 20 } });
+	const ringSample = Fx.sampleRaw(Fx.bind(ring).bound, new window.APCore.Rand(10), 1);
+	check('explicit ring radius and normal control the plane', ringSample.count === 16
+		&& ringSample.z.subarray(0, ringSample.count).every((z) => Math.abs(z) < 1e-5)
+		&& ringSample.x.subarray(0, ringSample.count).every((x, i) => Math.abs(Math.hypot(x, ringSample.y[i]) - 3) < 1e-5));
+	const stops = [[0, '#FF0000'], [0.5, '#00FF00'], [1, '#0000FF']];
+	const colored = Fx.parseDefinition({ style: 'astrorbitsparticle:comet', duration: 4,
+		appearance: { color: '#FFFFFF', sizeByAge: [[0, 1], [1, 1]] },
+		params: { headColor: '#FFFFFF', headColorByAge: stops, tailCount: 0 },
+		trail: { interval: 0.2, cap: 3, color: '#FFFFFF', colorByAge: stops },
+		splash: { count: 1, life: 1, color: '#FFFFFF', colorByAge: stops } });
+	const coloredExport = Fx.parseDefinition(Fx.minimalDefinition(colored));
+	const colorBound = Fx.bind(coloredExport).bound;
+	const rgb = (value) => value & 0xffffff;
+	const colorPlayback = new Fx.Playback(colorBound, '10', [0, 0, 0]);
+	const streak = colorPlayback.sample(2, true);
+	check('comet head and trail evaluate their own gradients', streak.count === 4
+		&& [0x00ff00, 0xff0000, 0x00ff00, 0x0000ff].every((color, i) => rgb(streak.argb[i]) === color));
+	const splashColor = new window.APCore.ParticleBuffer();
+	colorPlayback.spawnSplash(0, 0, 0, 0, 1);
+	colorPlayback.appendSplashes(splashColor, 0.5);
+	check('splash gradient follows its own lifetime', splashColor.count === 1 && rgb(splashColor.argb[0]) === 0x00ff00);
 	const basicRain = Fx.parseDefinition({ style: 'astrorbitsparticle:rain' });
 	const basicRainAppearance = Fx.bind(basicRain).bound.appearance;
 	check('rain defaults to constant size and opacity with collisions', !!basicRain.splash

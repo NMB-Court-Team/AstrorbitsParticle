@@ -161,7 +161,8 @@ object RingBurst : ParticleStyle {
 	override val schema = StyleSchema(
 		id, "环形爆发",
 		params = listOf(
-			vecSpec("planeNormal", 0f, 1f, 0f, "环所在平面的法线"),
+			vecSpec("planeNormal", 0f, 1f, 0f, "环面法线，沿 Y 得到水平环，沿 X 或 Z 得到竖直环"),
+			ParamSpec("radius", ParamKind.NUMBER, ParamDefault.Text(""), "直接指定环半径（块），可写表达式，缺省时按 radius0 和 speed 扩张", "0..64", 0f, 64f),
 			numSpec("speed", 6f, "径向速度（块/秒）", "0..64", 0f, 64f),
 			numSpec("speedJitter", 0.08f, "粒子之间的速度差异比例", "0..1", 0f, 1f),
 			numSpec("thickness", 0f, "沿法线的环厚度（块）", "0..8", 0f, 8f),
@@ -181,6 +182,7 @@ object RingBurst : ParticleStyle {
 		val even: Boolean,
 		val angleJitter: Float,
 		val arc: Float,
+		val radius: BoundNumber? = null,
 	) : BoundStyle
 
 	override fun bind(binder: Binder): BoundStyle = Params(
@@ -192,6 +194,7 @@ object RingBurst : ParticleStyle {
 		even = binder.bool("even"),
 		angleJitter = binder.number("angleJitter"),
 		arc = binder.number("arc"),
+		radius = binder.numOrNull("radius"),
 	)
 
 	override fun sample(effect: BoundEffect, origin: Vec3, seed: Long, age: Float, out: ParticleBuffer) {
@@ -200,7 +203,9 @@ object RingBurst : ParticleStyle {
 		val (e1, e2) = StyleMath.orthoBasis(normal)
 		val pos = FloatArray(3)
 		val arcRad = params.arc * DEG_TO_RAD
-		val speedBase = params.speed.at(age)
+		val fixedRadius = params.radius?.at(age)?.coerceIn(0f, 64f)
+		val radius = fixedRadius ?: params.radius0
+		val speedBase = if (fixedRadius == null) params.speed.at(age) else 0f
 		val last = (effect.count - 1).coerceAtLeast(1)
 
 		for (i in 0 until effect.count) {
@@ -215,9 +220,9 @@ object RingBurst : ParticleStyle {
 			val dz = (e1.z * cos(angle.toDouble()) + e2.z * sin(angle.toDouble())).toFloat()
 			val speed = speedBase * (1f + params.speedJitter * HashRandom.signed(seed, Streams.SPEED, i))
 			val thickness = params.thickness * (HashRandom.unit(seed, Streams.RADIUS, i) - 0.5f)
-			val startX = (origin.x + dx * params.radius0 + normal.x * thickness).toFloat()
-			val startY = (origin.y + dy * params.radius0 + normal.y * thickness).toFloat()
-			val startZ = (origin.z + dz * params.radius0 + normal.z * thickness).toFloat()
+			val startX = (origin.x + dx * radius + normal.x * thickness).toFloat()
+			val startY = (origin.y + dy * radius + normal.y * thickness).toFloat()
+			val startZ = (origin.z + dz * radius + normal.z * thickness).toFloat()
 			StyleMath.posInto(
 				pos, startX, startY, startZ, dx * speed, dy * speed, dz * speed,
 				effect.physics.gravity, effect.physics.drag, effect.physics.wind, local,

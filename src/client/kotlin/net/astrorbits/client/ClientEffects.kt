@@ -352,14 +352,15 @@ class ClientEffect(
 				slot++
 				continue
 			}
-			val alpha = (1f - age / splash.life).coerceIn(0f, 1f)
+			val progress = age / splash.life
+			val alpha = (1f - progress).coerceIn(0f, 1f)
 			out.push(
 				splashX[slot] + splashVX[slot] * age,
 				splashY[slot] + splashVY[slot] * age + 0.5f * SPLASH_GRAVITY * age * age,
 				splashZ[slot] + splashVZ[slot] * age,
 				splash.size * (1f - 0.25f * age / splash.life),
 				alpha,
-				colorWithAlpha(splash.color, alpha),
+				colorWithAlpha(splash.gradient?.at(progress) ?: splash.color, alpha),
 				-1,
 			)
 			slot++
@@ -614,7 +615,7 @@ class ClientEffect(
 					hist.z[i] + trailOffset[2] * radius,
 					hist.size[i] * sizeScale,
 					alpha,
-					colorWithAlpha(trailColorOr(hist.argb[i]), alpha),
+					colorWithAlpha(trailColorOr(hist.argb[i], trailProgress(segment)), alpha),
 					id,
 				)
 			}
@@ -729,7 +730,7 @@ class ClientEffect(
 									px + ox, py + oy, pz + oz,
 									trailScratch.size[i] * trailSizeMul[segment + 1],
 									alpha,
-									colorWithAlpha(trailColorOr(trailScratch.argb[i]), alpha),
+									colorWithAlpha(trailColorOr(trailScratch.argb[i], trailProgress(segment + 1)), alpha),
 									id,
 								)
 							}
@@ -783,7 +784,7 @@ class ClientEffect(
 				}
 				out.push(
 					px, py, pz, hist.size[i] * sizeScale, alpha,
-					colorWithAlpha(trailColorOr(hist.argb[i]), alpha), hist.ids[i],
+					colorWithAlpha(trailColorOr(hist.argb[i], trailProgress(segment)), alpha), hist.ids[i],
 				)
 			}
 			i += stride
@@ -872,9 +873,10 @@ class ClientEffect(
 	private fun cycleIndex(age: Float): Long =
 		if (!bound.definition.loop) 0L else floor(age * playScale / bound.duration.toDouble()).toLong()
 
-	/** 轨迹指定了独立的 RGB 时覆盖历史采样颜色；alpha 仍由段衰减决定。 */
-	private fun trailColorOr(source: Int): Int =
-		if (trailColor == 0) source else (trailColor and 0x00FFFFFF) or (0xFF shl 24)
+	private fun trailProgress(segment: Int): Float = (segment - 1).toFloat() / (trailCap - 1).coerceAtLeast(1)
+
+	private fun trailColorOr(source: Int, progress: Float): Int =
+		bound.trailGradient?.at(progress) ?: if (trailColor == 0) source else trailColor
 
 	private fun colorWithAlpha(argb: Int, alpha: Float): Int {
 		val byte = (alpha.coerceIn(0f, 1f) * 255f).toInt()

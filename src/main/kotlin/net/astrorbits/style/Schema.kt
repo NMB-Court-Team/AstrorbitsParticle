@@ -8,6 +8,7 @@ enum class ParamKind(val label: String) {
 	NUMBER_LIST("数值区间"),
 	STRING_LIST("字符串列表"),
 	COLOR("颜色"),
+	GRADIENT("颜色渐变"),
 	TEXT("文本"),
 }
 
@@ -70,6 +71,9 @@ fun textsSpec(name: String, values: List<String>, doc: String) =
 fun colorSpec(name: String, doc: String) =
 	ParamSpec(name, ParamKind.COLOR, ParamDefault.Num(0f), doc)
 
+fun gradientSpec(name: String, doc: String) =
+	ParamSpec(name, ParamKind.GRADIENT, ParamDefault.Text(""), doc)
+
 fun textSpec(name: String, default: String, doc: String) =
 	ParamSpec(name, ParamKind.TEXT, ParamDefault.Text(default), doc)
 
@@ -119,8 +123,10 @@ val COMMON_SCHEMA: StyleSchema = StyleSchema(
 		numSpec("trail.sizeScale", 0.8f, "逐段尺寸倍率，第 k 段乘 sizeScale^k", "0..1", 0f, 1f),
 		numSpec("trail.alphaScale", 0.7f, "逐段不透明度倍率，第 k 段乘 alphaScale^k", "0..1", 0f, 1f),
 		colorSpec("trail.color", "轨迹粒子颜色，缺省继承 appearance.color；alpha 仍按段衰减"),
+		gradientSpec("trail.colorByAge", "轨迹渐变，按从近到远的段比例或轨迹粒子的年龄取色"),
 		boolSpec("splash.enabled", true, "地面碰撞溅射开关；写 splash 对象即启用"),
 		colorSpec("splash.color", "溅射颜色，缺省金色 #FFC84D"),
+		gradientSpec("splash.colorByAge", "溅射粒子随自身年龄变化的颜色"),
 		intSpec("splash.count", 4, "每次碰撞生成的溅射粒子数", "1..16", 1f, 16f),
 		numSpec("splash.size", 0.12f, "溅射面片边长（块）", "0.01..1", 0.01f, 1f),
 		numSpec("splash.speed", 1.2f, "溅射初速度（块/秒）", "0..8", 0f, 8f),

@@ -43,7 +43,7 @@ object AstrorbitsApi {
 	@JvmStatic
 	fun parseDefinitionOrNull(json: String): EffectDefinition? = EffectDefinition.parse(json).getOrNull()
 
-	/** 读取 config/astrorbitsparticle/effects 下已加载的定义。 */
+	/** 按 id 读取服务端已加载的配置或数据包定义。 */
 	@JvmStatic
 	fun definition(id: Identifier): EffectDefinition? = ServerEffects.findDefinition(id)
 

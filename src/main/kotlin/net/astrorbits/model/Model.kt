@@ -74,6 +74,7 @@ data class Trail(
 	val alphaScale: Float = 0.7f,
 	/** 轨迹颜色；null 继承 `appearance.color`，否则覆盖 RGB、alpha 仍按段衰减。 */
 	val color: JsonElement? = null,
+	val colorByAge: JsonElement? = null,
 ) {
 	companion object {
 		const val MAX_CAP = 32
@@ -95,6 +96,7 @@ data class Splash(
 	val speed: Float = 1.2f,
 	/** 溅射粒子寿命（秒）。 */
 	val life: Float = 0.45f,
+	val colorByAge: JsonElement? = null,
 )
 
 /** 子特效触发方式：定义结束、单个粒子消失，或客户端报告粒子碰撞。 */
@@ -280,6 +282,7 @@ data class EffectDefinition(
 				sizeScale = obj.float("sizeScale", 0.8f).coerceIn(0f, 1f),
 				alphaScale = obj.float("alphaScale", 0.7f).coerceIn(0f, 1f),
 				color = obj.get("color"),
+				colorByAge = obj.get("colorByAge"),
 			)
 		}
 
@@ -287,6 +290,7 @@ data class EffectDefinition(
 			if (!obj.bool("enabled", true)) return null
 			return Splash(
 				color = obj.get("color"),
+				colorByAge = obj.get("colorByAge"),
 				count = obj.int("count", 4).coerceIn(1, 16),
 				size = obj.float("size", 0.12f).coerceIn(0.01f, 1f),
 				speed = obj.float("speed", 1.2f).coerceIn(0f, 8f),

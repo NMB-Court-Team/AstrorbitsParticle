@@ -256,6 +256,7 @@ object Comet : ParticleStyle {
 			vecSpec("velocity", 0f, 5f, 0f, "主体初速度（块/秒）"),
 			numSpec("headScale", 3f, "主体尺寸相对 appearance.size 的倍数", "0.1..16", 0.1f, 16f),
 			colorSpec("headColor", "主体颜色，缺省用 appearance.color"),
+			gradientSpec("headColorByAge", "彗星主体按播放进度取色，覆盖 headColor"),
 			intSpec("tailCount", 90, "尾迹粒子数，总粒子数为 1 加该值", "0..1024", 0f, 1024f),
 			numSpec("tailLag", 1.2f, "尾迹最长滞后时间（秒）", "0.01..16", 0.01f, 16f),
 			numSpec("tailSpread", 0.65f, "尘埃最大扩散半径（块）", "0..16", 0f, 16f),
@@ -275,6 +276,7 @@ object Comet : ParticleStyle {
 		val tailSpreadGrowth: Float,
 		val tailWobble: Float,
 		val tailFade: Float,
+		val headGradient: ColorGradient? = null,
 	) : BoundStyle
 
 	override fun bind(binder: Binder): BoundStyle = Params(
@@ -287,6 +289,7 @@ object Comet : ParticleStyle {
 		tailSpreadGrowth = binder.number("tailSpreadGrowth"),
 		tailWobble = binder.number("tailWobble"),
 		tailFade = binder.number("tailFade"),
+		headGradient = binder.gradient("headColorByAge"),
 	)
 
 	override fun stretchVector(effect: BoundEffect, age: Float): Vec3 {
@@ -308,7 +311,8 @@ object Comet : ParticleStyle {
 			params.velocity.x.toFloat(), params.velocity.y.toFloat(), params.velocity.z.toFloat(),
 			effect.physics.gravity, effect.physics.drag, effect.physics.wind, age,
 		)
-		StyleSupport.emit(effect, seed, 0, age, u, pos[0], pos[1], pos[2], out, params.headScale, 1f, params.headColor)
+		val headColor = params.headGradient?.at(u)?.or(0xFF000000.toInt()) ?: params.headColor
+		StyleSupport.emit(effect, seed, 0, age, u, pos[0], pos[1], pos[2], out, params.headScale, 1f, headColor)
 
 		for (j in 1..params.tailCount) {
 			val slot = (j - 0.5f) / params.tailCount
