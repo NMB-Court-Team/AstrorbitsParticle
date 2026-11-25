@@ -47,6 +47,15 @@ dependencies {
 	include "net.objecthunter:exp4j:0.4.8"
 }
 
+tasks.register('exprParity', JavaExec) {
+	group = 'documentation'
+	description = 'Export exp4j evaluations for the editor parity check'
+	classpath = sourceSets.main.runtimeClasspath
+	mainClass = 'net.astrorbits.expr.ExprParity'
+	args layout.buildDirectory.file('expr-parity.txt').get().asFile.absolutePath
+	dependsOn tasks.named('classes')
+}
+
 tasks.register('generateStyleDocs', JavaExec) {
 	group = 'documentation'
 	description = 'Generate docs/样式参数.md from the style declarations'
