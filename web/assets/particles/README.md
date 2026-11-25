@@ -1,15 +1,14 @@
 # 粒子贴图
 
-`manifest.js` 把 sprite id 映射到 PNG，由 `../../tools/sync-assets.js` 生成，不要手改。
-清单是 JS 而不是 JSON：直接双击 `index.html` 时 `file://` 下 `fetch` 会被拦，脚本标签不会。
+`manifest.js` 把 sprite id 映射到 PNG，由 [sync-assets.js](../../tools/sync-assets.js) 生成。页面用脚本标签载入清单，支持从本地文件打开。
 
 | 目录 | 内容 | 进版本库 |
 | --- | --- | --- |
-| `astro/` | `sprites.js` 生成的近似贴图，`node ../tools/gen-astro-textures.js` 重做 | 是 |
+| `astro/` | 从仓库根目录运行 `node web/tools/gen-astro-textures.js` 生成的近似贴图 | 是 |
 | `<namespace>/` | 手放或从模组同步的贴图，文件名即贴图名，父目录即命名空间 | 是 |
 | `minecraft/` | 从本机客户端 jar 解出的原版贴图 | 否 |
 
-命中顺序：原版 > 模组 > 近似；都没有时预览用程序化形状，画面不会空。
+预览按原版、模组、近似贴图的顺序查找。缺少图片时用程序化形状绘制。
 
 ## 加一张贴图
 
