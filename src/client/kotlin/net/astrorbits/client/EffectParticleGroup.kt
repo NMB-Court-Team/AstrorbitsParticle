@@ -300,7 +300,7 @@ class EffectParticleGroup(engine: ParticleEngine) : ParticleGroup<Particle>(engi
 				)
 			} else {
 				net.astrorbits.AstrorbitsParticle.logger.debug(
-					"[effect] sprite {} -> static uv=({}, {})-({}, {})",
+					"[effect] sprite {} -> {} static uv=({}, {})-({}, {})",
 					id, resolved, sprite.u0, sprite.v0, sprite.u1, sprite.v1,
 				)
 			}
