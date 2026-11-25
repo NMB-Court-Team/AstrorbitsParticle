@@ -97,13 +97,14 @@ class EffectParticleGroup(engine: ParticleEngine) : ParticleGroup<Particle>(engi
 				SodiumSpriteActivity.mark(atlasSprite)
 			}
 			val additive = appearance.blend == Blend.ADDITIVE
+			val age = effect.ageAt(level.gameTime, partialTick)
 			// effect 模式整个特效共用一张，逐粒子模式按 SPRITE 流逐颗取。
 			val sharedSprite = if (sprites.size == 1) {
 				sprites[0]
 			} else if (appearance.spriteVariation == SpriteVariation.EFFECT) {
 				sprites[effectVariant(effect.seed, sprites.size)]
 			} else if (appearance.spriteVariation == SpriteVariation.CYCLE) {
-				val frame = ((effect.ageAt(level.gameTime, partialTick) * 20f).toInt() / appearance.spriteCycleTicks.coerceAtLeast(1))
+				val frame = ((age * 20f).toInt() / appearance.spriteCycleTicks.coerceAtLeast(1))
 					.mod(sprites.size)
 				sprites[frame]
 			} else {
@@ -114,7 +115,6 @@ class EffectParticleGroup(engine: ParticleEngine) : ParticleGroup<Particle>(engi
 			val oy = effect.origin.y.toFloat()
 			val oz = effect.origin.z.toFloat()
 			val scale = effect.scale
-			val age = effect.ageAt(level.gameTime, partialTick)
 			val step = maxOf(globalStride, lodStride(effect.origin.distanceToSqr(cameraPos)))
 			val spin = appearance.spin.at(age)
 			val quadRotation = if (spin != 0f) {
@@ -129,18 +129,18 @@ class EffectParticleGroup(engine: ParticleEngine) : ParticleGroup<Particle>(engi
 			val svz = stretchVec?.z?.toFloat() ?: 0f
 			val stretched = stretchVec != null && svx * svx + svy * svy + svz * svz > 1e-6f
 
-			var i = 0
-			val quadCount = ((buffer.count + step - 1) / step) *
-				if (stretched) STRETCH_SEGMENTS else 1
-			ensureQuadKeys(quadCount)
-			var quad = 0
-			while (i < buffer.count) {
-				val px = (ox + (buffer.x[i] - ox) * scale - cameraPos.x).toFloat()
-				val py = (oy + (buffer.y[i] - oy) * scale - cameraPos.y).toFloat()
-				val pz = (oz + (buffer.z[i] - oz) * scale - cameraPos.z).toFloat()
-				quadKeys[quad++] = quadKey(px, py, pz, i, 0)
-				if (stretched) {
-					for (segment in 1 until STRETCH_SEGMENTS) {
+			val segmentCount = if (stretched) STRETCH_SEGMENTS else 1
+			val particleCount = (buffer.count + step - 1) / step
+			val quadCount = particleCount * segmentCount
+			if (!additive) {
+				ensureQuadKeys(quadCount)
+				var quad = 0
+				for (i in 0 until buffer.count step step) {
+					val px = (ox + (buffer.x[i] - ox) * scale - cameraPos.x).toFloat()
+					val py = (oy + (buffer.y[i] - oy) * scale - cameraPos.y).toFloat()
+					val pz = (oz + (buffer.z[i] - oz) * scale - cameraPos.z).toFloat()
+					quadKeys[quad++] = quadKey(px, py, pz, i, 0)
+					for (segment in 1 until segmentCount) {
 						val f = segment.toFloat() / STRETCH_SEGMENTS
 						quadKeys[quad++] = quadKey(
 							px - svx * stretch * f,
@@ -150,25 +150,23 @@ class EffectParticleGroup(engine: ParticleEngine) : ParticleGroup<Particle>(engi
 						)
 					}
 				}
-				i += step
-			}
-
-			if (!additive) {
-				// alpha 混合从远到近提交；additive 与顺序无关。
+				// 半透明四边形按距离从远到近提交。
 				java.util.Arrays.sort(quadKeys, 0, quadCount)
 			}
-			var slot = 0
-			while (slot < quadCount) {
-				val key = quadKeys[if (!additive) quadCount - 1 - slot else slot]
-				val packed = key.toInt()
-				val index = packed ushr 2
-				val segment = packed and 0x3
-				val sprite = sharedSprite ?: sprites[particleVariant(effect.seed, index, sprites.size)]
-				val layer = if (additive) {
-					ParticlePipelines.layerFor(sprite.layer)
+			val translucentLayer = if (additive) null else ParticlePipelines.translucentLayer()
+			for (slot in 0 until quadCount) {
+				val index: Int
+				val segment: Int
+				if (additive) {
+					index = slot / segmentCount * step
+					segment = slot % segmentCount
 				} else {
-					ParticlePipelines.translucentLayer()
+					val packed = quadKeys[quadCount - 1 - slot].toInt()
+					index = packed ushr 2
+					segment = packed and 0x3
 				}
+				val sprite = sharedSprite ?: sprites[particleVariant(effect.seed, index, sprites.size)]
+				val layer = translucentLayer ?: ParticlePipelines.layerFor(sprite.layer)
 				val px = (ox + (buffer.x[index] - ox) * scale - cameraPos.x).toFloat()
 				val py = (oy + (buffer.y[index] - oy) * scale - cameraPos.y).toFloat()
 				val pz = (oz + (buffer.z[index] - oz) * scale - cameraPos.z).toFloat()
@@ -194,9 +192,8 @@ class EffectParticleGroup(engine: ParticleEngine) : ParticleGroup<Particle>(engi
 						light,
 					)
 				}
-				slot++
 			}
-			quads += (buffer.count + step - 1) / step
+			quads += particleCount
 		}
 
 		adapt((System.nanoTime() - started) / 1_000_000f)
