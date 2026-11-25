@@ -343,7 +343,9 @@
 	};
 
 	const CONSTANTS = { pi: Math.PI, e: Math.E };
-	const VARS = { t: 0, d: 1, u: 2, n: 3 };
+	// vx/vy/vz 是父粒子速度，nx/ny/nz 是接触面法线，v 是速度大小；没有父效果时为 0
+	const VARS = { t: 0, d: 1, u: 2, n: 3, vx: 4, vy: 5, vz: 6, v: 7, nx: 8, ny: 9, nz: 10 };
+	const CONTEXT_ZERO = [0, 0, 0, 0, 0, 0, 0, 0];
 
 	function tokenize(src) {
 		const tokens = [];
@@ -457,7 +459,12 @@
 			case '+': return evalAst(node.a, vars) + evalAst(node.b, vars);
 			case '-': return evalAst(node.a, vars) - evalAst(node.b, vars);
 			case '*': return evalAst(node.a, vars) * evalAst(node.b, vars);
-			case '/': return evalAst(node.a, vars) / evalAst(node.b, vars);
+			case '/': {
+				const divisor = evalAst(node.b, vars);
+				// exp4j 遇到除零抛 ArithmeticException("Division by zero!")，这里保持一致
+				if (divisor === 0) throw new Error('Division by zero!');
+				return evalAst(node.a, vars) / divisor;
+			}
 			case '%': return evalAst(node.a, vars) % evalAst(node.b, vars);
 			case '^': return Math.pow(evalAst(node.a, vars), evalAst(node.b, vars));
 			case 'call': {
@@ -484,7 +491,8 @@
 				timeDependent: TIME_VARS.test(src),
 				eval(t, d) {
 					const n = 0; // 变量 n 单独由调用方注入
-					return evalAst(ast, [t, d, d > 0 ? t / d : 0, n]);
+					const vars = [t, d, d > 0 ? t / d : 0, n, 0, 0, 0, 0, 0, 0, 0];
+					return evalAst(ast, vars);
 				},
 			};
 			exprCache.set(src, { compiled });
@@ -496,15 +504,21 @@
 	}
 
 	/** 变量容器：LUT 烘焙时 n 需要真实粒子数，因此单独保留一份带 n 的求值入口。 */
-	function evalWith(compiled, t, d, count) {
-		return evalAst(compiled.ast, [t, d, d > 0 ? t / d : 0, count]);
+	function evalWith(compiled, t, d, count, context) {
+		const base = [t, d, d > 0 ? t / d : 0, count];
+		if (context) {
+			for (let i = 0; i < 7; i++) base[4 + i] = context[i] || 0;
+		} else {
+			for (let i = 0; i < 7; i++) base[4 + i] = 0;
+		}
+		return evalAst(compiled.ast, base);
 	}
 
-	/** 绑定期求值，等价于 CompiledExpr.bake。 */
-	function bakeExpr(src, duration, count) {
+	/** 绑定期求值，等价于 CompiledExpr.bake；第四参数指定采样数，默认同参数 LUT。 */
+	function bakeExpr(src, duration, count, sampleCount) {
 		const compiled = compileExpr(src);
 		if (!compiled.timeDependent) return { kind: 'const', value: Math.fround(evalWith(compiled, 0, duration, count)) };
-		const samples = LUT_SAMPLES(duration);
+		const samples = sampleCount ? Math.min(4096, Math.max(2, Math.trunc(sampleCount))) : LUT_SAMPLES(duration);
 		const values = new Float32Array(samples);
 		for (let i = 0; i < samples; i++) {
 			values[i] = evalWith(compiled, duration * i / (samples - 1), duration, count);
@@ -677,7 +691,7 @@
 		vlen, vnorm, sphereInto, coneInto, orthoBasis, posInto, jitterInto, fract, smoothstep,
 		lerpColor, scaleRgb, parseColor, colorToHex, argbHex, withAlpha,
 		FloatCurve, ColorGradient, CURVE_DEFAULT,
-		compileExpr, bakeExpr, bakeIntegral, boundNumberFromBaked, ConstNumber, LutNumber,
+		compileExpr, evalWith, bakeExpr, bakeIntegral, boundNumberFromBaked, ConstNumber, LutNumber,
 		ParticleBuffer, emit, EmissionMath, TAU, DEG,
 	};
 });

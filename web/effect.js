@@ -12,6 +12,9 @@
 })(typeof self !== 'undefined' ? self : this, function (C, S) {
 	'use strict';
 
+	/** 内联嵌套的最大层数，与服务端的 EffectDefinition.MAX_NESTING 一致。 */
+	const MAX_NESTING = 4;
+
 	const MOD_CONFIG = {
 		maxParticlesPerEffect: 8192,
 		maxVisibleParticles: 20000,
@@ -50,7 +53,62 @@
 	}
 
 	// ───────────────────────── 定义解析 ─────────────────────────
-	function parseDefinition(input) {
+	/** 轨迹命名预设：{"preset": "trail"} 展开成一组默认参数，本质仍是 trail 对象。 */
+	const TRAIL_PRESETS = {
+		trail: {
+			mode: 'spawn', interval: 0.05, cap: 12, spread: 0.6,
+			sizeScale: 0.25, alphaScale: 0.1, life: 0.45,
+			speed: 0.8, inherit: 0.1, drag: 1.2, gravity: -0.6,
+		},
+	};
+
+	/** 子效果命名预设：写 {"preset": "splash"} 等于内联一整份定义，与服务端 SubEffectPresets 一致。 */
+	const SUB_EFFECT_PRESETS = {
+		splash: {
+			trigger: 'impact',
+			json: {
+				style: 'astrorbitsparticle:radial_burst', duration: 0.7,
+				emission: { mode: 'burst', count: 12, lifetime: 0.45, lifetimeJitter: 0.25 },
+				physics: { gravity: [0, -6, 0] },
+				appearance: {
+					sprite: 'minecraft:splash_0', size: 0.14, color: '#BBD8FF',
+					alphaByAge: [[0, 1], [0.6, 0.8], [1, 0]],
+				},
+				visibility: { requireScene: false, viewDistance: 64 },
+				params: { speed: 2.2, speedJitter: 0.4, cone: 70, axis: [0, 1, 0] },
+			},
+		},
+		spark: {
+			trigger: 'impact',
+			json: {
+				style: 'astrorbitsparticle:radial_burst', duration: 0.5,
+				emission: { mode: 'burst', count: 16, lifetime: 0.35, lifetimeJitter: 0.4 },
+				physics: { gravity: [0, -8, 0] },
+				appearance: {
+					sprite: 'minecraft:glitter_0', size: 0.12, color: '#FFC84D',
+					alphaByAge: [[0, 1], [0.7, 0.7], [1, 0]],
+				},
+				visibility: { requireScene: false, viewDistance: 64 },
+				params: { speed: 3.2, speedJitter: 0.6, cone: 90, axis: [0, 1, 0] },
+			},
+		},
+		smoke: {
+			trigger: 'particle_end',
+			json: {
+				style: 'astrorbitsparticle:spherical_burst', duration: 1.6,
+				emission: { mode: 'burst', count: 10, lifetime: 1.4, lifetimeJitter: 0.3 },
+				physics: { gravity: [0, 0.8, 0], drag: 1.2 },
+				appearance: {
+					sprite: 'minecraft:generic_0', size: 0.5, color: '#8C8C8C',
+					sizeByAge: [[0, 0.6], [1, 1]], alphaByAge: [[0, 0.5], [1, 0]],
+				},
+				visibility: { requireScene: false, viewDistance: 64 },
+				params: { speed: 0.6, speedJitter: 0.5, cone: 60, axis: [0, 1, 0] },
+			},
+		},
+	};
+
+	function parseDefinition(input, depth = 0) {
 		const obj = typeof input === 'string' ? JSON.parse(input) : input;
 		if (!isObj(obj)) throw new Error('definition is not a JSON object');
 
@@ -95,9 +153,46 @@
 
 		let trail = null;
 		const t = objOr(obj.trail);
-		if (t && boolv(t, 'enabled', true)) {
+		// 嵌套定义形式：每 interval 在粒子位置起一个本地特效
+		if (t && t.effect && typeof t.effect === 'object') {
 			trail = {
-				mode: enumOf(str(t, 'mode', 'time'), ['time', 'distance'], 'time'),
+				mode: 'spawn', interval: clamp(flt(t, 'interval', 0.05), 0.01, 10),
+				distance: 0.5, lag: 1, cap: clamp(integer(t, 'cap', 12), 1, 32),
+				spread: 0, drift: 0, sizeScale: 0.8, alphaScale: 0.7, color: null,
+				life: 0, speed: 0, inherit: 0, drag: 0, gravity: 0,
+				effect: parseDefinition(t.effect, depth),
+			};
+			trail.spawnLife = 0.05;
+		}
+		if (t && typeof t.preset === 'string' && t.preset) {
+			const base = TRAIL_PRESETS[t.preset.toLowerCase()];
+			if (base) {
+				// 预设只提供默认值，写了同名字段就以写的为准
+				const num = (key, fallback, min, max) => clamp(flt(t, key, fallback), min, max);
+				trail = {
+					mode: base.mode,
+					interval: num('interval', base.interval, 0.01, 10),
+					distance: num('distance', 0.5, 0.01, 16),
+					lag: num('lag', 1, 0.01, 16),
+					cap: clamp(integer(t, 'cap', base.cap), 1, 32),
+					spread: num('spread', base.spread, 0, 8),
+					drift: num('drift', 0, 0, 16),
+					sizeScale: num('sizeScale', base.sizeScale, 0, 1),
+					alphaScale: num('alphaScale', base.alphaScale, 0, 1),
+					color: t.color === undefined ? null : t.color,
+					effect: null,
+					life: num('life', base.life, 0, 8),
+					speed: num('speed', base.speed, 0, 32),
+					inherit: num('inherit', base.inherit, 0, 1),
+					drag: num('drag', base.drag, 0, 16),
+					gravity: num('gravity', base.gravity, -32, 32),
+				};
+				trail.spawnLife = trail.life > 0 ? trail.life : Math.max(0.05, trail.interval * trail.cap);
+			}
+		}
+		if (t && boolv(t, 'enabled', true) && !trail) {
+			trail = {
+				mode: enumOf(str(t, 'mode', 'time'), ['time', 'distance', 'spawn'], 'time'),
 				interval: clamp(flt(t, 'interval', 0.1), 0.01, 10),
 				distance: clamp(flt(t, 'distance', 0.5), 0.01, 16),
 				lag: clamp(flt(t, 'lag', 1), 0.01, 16),
@@ -107,7 +202,13 @@
 				sizeScale: clamp(flt(t, 'sizeScale', 0.8), 0, 1),
 				alphaScale: clamp(flt(t, 'alphaScale', 0.7), 0, 1),
 				color: t.color === undefined ? null : t.color,
+				life: clamp(flt(t, 'life', 0), 0, 8),
+				speed: clamp(flt(t, 'speed', 0), 0, 32),
+				inherit: clamp(flt(t, 'inherit', 0), 0, 1),
+				drag: clamp(flt(t, 'drag', 0), 0, 16),
+				gravity: clamp(flt(t, 'gravity', 0), -32, 32),
 			};
+			trail.spawnLife = trail.life > 0 ? trail.life : Math.max(0.05, trail.interval * trail.cap);
 		}
 
 		let splash = null;
@@ -129,6 +230,37 @@
 			boundsPadding: clamp(flt(v, 'boundsPadding', 1), 0, 64),
 		};
 
+		const subEffects = [];
+		if (Array.isArray(obj.subEffects)) {
+			for (const entry of obj.subEffects) {
+				if (!entry) continue;
+				const trigger = enumOf(String(entry.trigger ?? 'end'), ['end', 'impact', 'particle_end'], 'end');
+				if (typeof entry.preset === 'string' && entry.preset) {
+					const preset = SUB_EFFECT_PRESETS[entry.preset.toLowerCase()];
+					if (!preset || depth >= MAX_NESTING) continue;
+					subEffects.push({
+						trigger: entry.trigger ? trigger : preset.trigger,
+						effect: parseDefinition(preset.json, depth + 1),
+					});
+					continue;
+				}
+				if (entry.effect && typeof entry.effect === 'object') {
+					if (depth >= MAX_NESTING) continue;
+					subEffects.push({ trigger, effect: parseDefinition(entry.effect, depth + 1) });
+					continue;
+				}
+				if (typeof entry.id !== 'string' || !entry.id) continue;
+				subEffects.push({ trigger, id: entry.id });
+			}
+		}
+		// 单数写法仍按一条处理
+		if (typeof obj.subEffect === 'string' && obj.subEffect) {
+			subEffects.push({
+				trigger: enumOf(str(obj, 'subEffectTrigger', 'end'), ['end', 'impact', 'particle_end'], 'end'),
+				id: obj.subEffect,
+			});
+		}
+
 		return {
 			style: str(obj, 'style', 'astrorbitsparticle:radial_burst'),
 			duration,
@@ -136,8 +268,7 @@
 			orientation: enumOf(str(obj, 'orientation', 'world'), ['world', 'view'], 'world'),
 			reverse: boolv(obj, 'reverse', false),
 			timeScale: clamp(flt(obj, 'timeScale', 1), -8, 8),
-			subEffect: typeof obj.subEffect === 'string' && obj.subEffect ? obj.subEffect : null,
-			subEffectTrigger: enumOf(str(obj, 'subEffectTrigger', 'end'), ['end', 'impact', 'particle_end'], 'end'),
+			subEffects,
 			emission,
 			physics,
 			appearance,
@@ -149,6 +280,12 @@
 	}
 
 	/** 把定义序列化回 effects/*.json 的形状；省略等于默认值的字段，保留表达式原文。 */
+	/** 一条子效果链接：内联定义递归序列化，引用式只写 id。 */
+	function serializeLink(entry) {
+		if (entry.effect) return { trigger: entry.trigger, effect: definitionToJson(entry.effect) };
+		return { trigger: entry.trigger, id: entry.id };
+	}
+
 	function definitionToJson(def) {
 		const out = {
 			style: def.style,
@@ -158,9 +295,8 @@
 		if (def.orientation !== 'world') out.orientation = def.orientation;
 		if (def.reverse) out.reverse = true;
 		if (def.timeScale !== 1) out.timeScale = def.timeScale;
-		if (def.subEffect) {
-			out.subEffect = def.subEffect;
-			if (def.subEffectTrigger !== 'end') out.subEffectTrigger = def.subEffectTrigger;
+		if (def.subEffects.length) {
+			out.subEffects = def.subEffects.map(serializeLink);
 		}
 
 		const emission = { mode: def.emission.mode, count: def.emission.count };
@@ -199,7 +335,13 @@
 			out.trail = { mode: def.trail.mode, interval: def.trail.interval, distance: def.trail.distance,
 				lag: def.trail.lag, cap: def.trail.cap, spread: def.trail.spread, drift: def.trail.drift,
 				sizeScale: def.trail.sizeScale, alphaScale: def.trail.alphaScale };
+			if (def.trail.life) out.trail.life = def.trail.life;
+			if (def.trail.speed) out.trail.speed = def.trail.speed;
+			if (def.trail.inherit) out.trail.inherit = def.trail.inherit;
+			if (def.trail.drag) out.trail.drag = def.trail.drag;
+			if (def.trail.gravity) out.trail.gravity = def.trail.gravity;
 			if (def.trail.color !== null) out.trail.color = def.trail.color;
+			if (def.trail.effect) out.trail.effect = definitionToJson(def.trail.effect);
 		}
 		if (def.splash) {
 			out.splash = { enabled: true, count: def.splash.count, size: def.splash.size,
@@ -230,9 +372,8 @@
 		if (def.orientation !== d.orientation) out.orientation = def.orientation;
 		if (def.reverse) out.reverse = true;
 		if (!sameNumber(def.timeScale, d.timeScale)) out.timeScale = def.timeScale;
-		if (def.subEffect) {
-			out.subEffect = def.subEffect;
-			if (def.subEffectTrigger !== d.subEffectTrigger) out.subEffectTrigger = def.subEffectTrigger;
+		if (def.subEffects.length) {
+			out.subEffects = def.subEffects.map(serializeLink);
 		}
 
 		const e = def.emission;
@@ -275,6 +416,7 @@
 		if (def.trail) {
 			const t = def.trail;
 			const trail = { enabled: true };
+			if (t.effect) return { enabled: true, interval: t.interval, cap: t.cap, effect: definitionToJson(t.effect) };
 			if (t.mode !== 'time') trail.mode = t.mode;
 			if (!sameNumber(t.interval, 0.1)) trail.interval = t.interval;
 			if (!sameNumber(t.distance, 0.5)) trail.distance = t.distance;
@@ -285,6 +427,11 @@
 			if (!sameNumber(t.sizeScale, 0.8)) trail.sizeScale = t.sizeScale;
 			if (!sameNumber(t.alphaScale, 0.7)) trail.alphaScale = t.alphaScale;
 			if (t.color !== null) trail.color = t.color;
+			if (t.life) trail.life = t.life;
+			if (t.speed) trail.speed = t.speed;
+			if (t.inherit) trail.inherit = t.inherit;
+			if (t.drag) trail.drag = t.drag;
+			if (t.gravity) trail.gravity = t.gravity;
 			out.trail = trail;
 		}
 
@@ -342,7 +489,9 @@
 		if (!style) {
 			return { bound: null, problems: ['unknown style: ' + definition.style] };
 		}
-		const binder = new S.Binder(definition.params, definition.duration, definition.emission.count, style.schema);
+		const lifespan = definition.emission.lifetime * (1 + Math.abs(definition.emission.lifetimeJitter));
+		const binder = new S.Binder(definition.params, definition.duration, definition.emission.count, style.schema,
+			Math.max(definition.duration, lifespan));
 		const styleParams = style.bind(binder);
 		const appearance = bindAppearance(definition.appearance, binder);
 		const bound = {
@@ -436,6 +585,8 @@
 			this.trailMaxParticles = Math.min(this.sourceMaxParticles * this.trailCap, MAX_TRAIL_PARTICLES);
 			this.maxParticles = this.sourceMaxParticles + this.trailMaxParticles +
 				(bound.splash ? MAX_SPLASH_PARTICLES : 0);
+			// 轨迹是源粒子的绘制延伸，不计入粒子预算（与模组 maxVisibleTrailParticles 对应）
+			this.budgetParticles = this.sourceMaxParticles + (bound.splash ? MAX_SPLASH_PARTICLES : 0);
 
 			this.trailSizeMul = new Float32Array(this.trailCap + 1);
 			this.trailAlphaMul = new Float32Array(this.trailCap + 1);
@@ -479,6 +630,8 @@
 				this.splashActive = new Uint8Array(MAX_SPLASH_PARTICLES);
 				this.splashInside = new Uint8Array(bound.count);
 				this.splashHidden = new Uint8Array(bound.count);
+				this.splashHiddenUntil = new Float32Array(bound.count).fill(-1);
+				this.maxLifetime = bound.emission.lifetime * (1 + Math.abs(bound.emission.lifetimeJitter));
 				this.splashCursor = 0;
 				this.splashSerial = 0;
 			}
@@ -653,8 +806,117 @@
 			if (trail.mode === 'distance' && sourceCount === 0 && !this.stopped) return;
 			const baseCount = this.sourceMaxParticles;
 			const limit = baseCount + Math.min(baseCount * this.trailCap, MAX_TRAIL_PARTICLES);
-			if (trail.mode === 'distance') this.appendDistanceTrails(out, age, sourceCount, limit);
+			if (trail.mode === 'spawn') this.appendSpawnTrails(out, age, limit);
+			else if (trail.mode === 'distance') this.appendDistanceTrails(out, age, sourceCount, limit);
 			else this.appendTimeTrails(out, age, sourceCount, baseCount, limit);
+		}
+
+		/** spawn 模式：源粒子每 interval 抛出一颗独立子粒子，之后按自己的速度/重力/寿命运行。 */
+		appendSpawnTrails(out, age, limit) {
+			const trail = this.trail;
+			if (!this.childState) {
+				const capacity = Math.max(1, Math.min(this.sourceMaxParticles * this.trailCap, MAX_TRAIL_PARTICLES));
+				this.childState = {
+					capacity, count: 0, head: 0,
+					x: new Float32Array(capacity), y: new Float32Array(capacity), z: new Float32Array(capacity),
+					vx: new Float32Array(capacity), vy: new Float32Array(capacity), vz: new Float32Array(capacity),
+					age: new Float32Array(capacity), size: new Float32Array(capacity), alpha: new Float32Array(capacity),
+					argb: new Int32Array(capacity),
+					next: new Float32Array(this.sourceMaxParticles).fill(NaN),
+					srcX: new Float32Array(this.sourceMaxParticles), srcY: new Float32Array(this.sourceMaxParticles),
+					srcZ: new Float32Array(this.sourceMaxParticles), srcAge: new Float32Array(this.sourceMaxParticles).fill(NaN),
+					ordinal: new Int32Array(this.sourceMaxParticles),
+					lastAge: NaN,
+				};
+			}
+			const state = this.childState;
+			const life = trail.spawnLife;
+			const interval = Math.max(0.01, trail.interval);
+			const rewound = Number.isNaN(state.lastAge) || age + 1e-4 < state.lastAge;
+			if (rewound) {
+				state.count = 0;
+				state.head = 0;
+				state.next.fill(NaN);
+				state.srcAge.fill(NaN);
+			}
+			const dt = rewound ? 0 : Math.min(0.25, Math.max(0, age - state.lastAge));
+			state.lastAge = age;
+
+			// 1) 发射
+			const sourceCount = Math.min(out.count, state.next.length);
+			for (let slot = 0; slot < sourceCount; slot++) {
+				const sx = out.x[slot], sy = out.y[slot], sz = out.z[slot];
+				let vx = 0, vy = 0, vz = 0;
+				if (!Number.isNaN(state.srcAge[slot]) && dt > 1e-5) {
+					vx = (sx - state.srcX[slot]) / dt;
+					vy = (sy - state.srcY[slot]) / dt;
+					vz = (sz - state.srcZ[slot]) / dt;
+				}
+				state.srcX[slot] = sx; state.srcY[slot] = sy; state.srcZ[slot] = sz;
+				state.srcAge[slot] = age;
+				let next = Number.isNaN(state.next[slot]) ? age : state.next[slot];
+				let guard = 0;
+				while (next <= age && guard < 4) {
+					this.spawnChild(state, trail, slot, sx, sy, sz, vx, vy, vz, out.size[slot], out.alpha[slot], out.argb[slot]);
+					next += interval;
+					guard++;
+				}
+				state.next[slot] = next <= age ? age + interval : next;
+			}
+
+			// 2) 推进，再从队头退役
+			const damp = trail.drag > 0 ? Math.exp(-trail.drag * dt) : 1;
+			for (let i = 0; i < state.count; i++) {
+				const index = (state.head + i) % state.capacity;
+				state.age[index] += dt;
+				state.vx[index] *= damp;
+				state.vy[index] = (state.vy[index] + trail.gravity * dt) * damp;
+				state.vz[index] *= damp;
+				state.x[index] += state.vx[index] * dt;
+				state.y[index] += state.vy[index] * dt;
+				state.z[index] += state.vz[index] * dt;
+			}
+			while (state.count > 0 && state.age[state.head % state.capacity] >= life) {
+				state.head++;
+				state.count--;
+			}
+
+			// 3) 追加
+			for (let i = 0; i < state.count && out.count < limit; i++) {
+				const index = (state.head + i) % state.capacity;
+				const u = Math.min(1, Math.max(0, state.age[index] / life));
+				const size = state.size[index] * (1 + (trail.sizeScale - 1) * u);
+				const alpha = state.alpha[index] * (1 + (trail.alphaScale - 1) * u);
+				if (alpha <= 0.004) continue;
+				out.push(state.x[index], state.y[index], state.z[index], size, alpha,
+					C.withAlpha(this.trailColorOr(state.argb[index]), alpha), -1);
+			}
+		}
+
+		spawnChild(state, trail, slot, x, y, z, vx, vy, vz, size, alpha, argb) {
+			if (state.count >= state.capacity) {
+				state.head++;
+				state.count--;
+			}
+			const index = (state.head + state.count) % state.capacity;
+			const ordinal = state.ordinal[slot]++;
+			const key = slot * 4096 + ordinal;
+			let dx = this.rand.signed(C.Streams.DIR, key, 0);
+			let dy = this.rand.signed(C.Streams.DIR, key, 1);
+			let dz = this.rand.signed(C.Streams.DIR, key, 2);
+			const length = Math.max(1e-4, Math.sqrt(dx * dx + dy * dy + dz * dz));
+			dx /= length; dy /= length; dz /= length;
+			const jitter = this.rand.signed(C.Streams.SPEED, key, 0);
+			const speed = Math.max(0, trail.speed + trail.spread * jitter);
+			state.x[index] = x; state.y[index] = y; state.z[index] = z;
+			state.vx[index] = dx * speed + vx * trail.inherit;
+			state.vy[index] = dy * speed + vy * trail.inherit;
+			state.vz[index] = dz * speed + vz * trail.inherit;
+			state.age[index] = 0;
+			state.size[index] = size;
+			state.alpha[index] = alpha;
+			state.argb[index] = argb;
+			state.count++;
 		}
 
 		appendTimeTrails(out, age, sourceCount, strideBase, limit) {
@@ -938,9 +1200,11 @@
 					this.splashHidden[slot] = 0;
 					continue;
 				}
-				if (this.splashInside[slot]) continue;
+				// 已经落地过的雨滴等它死亡再生：同一颗只溅一次
+				if (this.splashInside[slot] || age < this.splashHiddenUntil[slot]) continue;
 				this.splashInside[slot] = 1;
 				this.splashHidden[slot] = 1;
+				this.splashHiddenUntil[slot] = age + this.maxLifetime;
 				this.spawnSplash(Math.floor(wx) + 0.5, this.groundY, Math.floor(wz) + 0.5, age, scaleFactor);
 			}
 		}
@@ -1008,7 +1272,7 @@
 
 	return {
 		MOD_CONFIG, MAX_LOOP_LOOKBACK, MAX_TRAIL_PARTICLES, MAX_SPLASH_PARTICLES,
-		TRAIL_SIZE_SEGMENTS,
+		TRAIL_SIZE_SEGMENTS, SUB_EFFECT_PRESETS, TRAIL_PRESETS,
 		parseDefinition, definitionToJson, minimalDefinition, bind, boundsRadius, particleCapacity, birthAge,
 		Playback, sampleRaw,
 	};

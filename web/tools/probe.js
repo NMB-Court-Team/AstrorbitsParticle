@@ -14,7 +14,8 @@ const path = require('path');
 
 const CHROME = 'C:/Program Files/Google/Chrome/Application/chrome.exe';
 const PORT = 9333;
-const PAGE = 'file:///' + path.resolve(__dirname, '..', 'index.html').replace(/\\/g, '/');
+const PAGE = process.env.AP_WEB_PAGE
+	|| 'file:///' + path.resolve(__dirname, '..', 'index.html').replace(/\\/g, '/');
 
 	const query = process.argv[2] || '';
 	const shotPath = process.argv[3] || null;

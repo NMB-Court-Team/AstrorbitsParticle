@@ -28,11 +28,13 @@
 
 	// ───────────────────────── Binder ─────────────────────────
 	class Binder {
-		constructor(params, duration, count, schema) {
+		constructor(params, duration, count, schema, span) {
 			this.params = params || {};
 			this.duration = duration;
 			this.count = count;
 			this.schema = schema || null;
+			/** 烘焙跨度：寿命可能长于 duration，路径曲线按这个上界采样。 */
+			this.span = span || duration;
 			this.problems = [];
 			if (this.schema) {
 				for (const key of Object.keys(this.params)) {
@@ -65,6 +67,22 @@
 			if (typeof element === 'number') return C.ConstNumber(this.clamp(path, element));
 			this.problems.push(path + ': expected number');
 			return C.ConstNumber(dflt);
+		}
+
+		/** 按显式采样数烘焙，供路径曲线使用。 */
+		sampled(name, samples) {
+			const spec = this.spec(name);
+			const fallback = spec && spec.kind === 'number' ? spec.default : 0;
+			const element = this.params[name];
+			if (element === undefined || element === null) return C.ConstNumber(fallback);
+			if (typeof element === 'number') return C.ConstNumber(this.clamp(name, element));
+			if (typeof element !== 'string') return C.ConstNumber(fallback);
+			try {
+				return C.boundNumberFromBaked(C.bakeExpr(element, this.span, this.count, samples));
+			} catch (err) {
+				this.problems.push(name + ': ' + err.message);
+				return C.ConstNumber(fallback);
+			}
 		}
 
 		num(name, dflt) {
@@ -705,6 +723,56 @@
 						out, 1, alphaScale, 0, drop);
 				}
 			}
+		},
+	});
+
+	// 10. 函数路径
+	STYLES.push({
+		id: 'astrorbitsparticle:path',
+		title: '函数路径',
+		icon: 'path',
+		accent: '#7ee787',
+		summary: '用 x/y/z 表达式直接给出轨迹，t 是粒子自身年龄',
+		schema: schemaOf([
+			num('x', 0, 'X 分量，t 为粒子自身年龄（秒），可写表达式'),
+			num('y', 0, 'Y 分量，t 为粒子自身年龄（秒），可写表达式'),
+			num('z', 0, 'Z 分量，t 为粒子自身年龄（秒），可写表达式'),
+			int('samples', 256, '表达式烘焙采样数，曲线越快或次数越高需要越大', '16..1024', 16, 1024),
+			num('spread', 0, '每颗粒子沿随机方向的偏移半径（块）', '0..8', 0, 8),
+			num('scaleJitter', 0, '每颗粒子对整条曲线的缩放抖动比例', '0..1', 0, 1),
+		]),
+		bind(b) {
+			const samples = Math.min(4096, Math.max(2, b.int('samples')));
+			return {
+				x: b.sampled('x', samples),
+				y: b.sampled('y', samples),
+				z: b.sampled('z', samples),
+				spread: b.number('spread'),
+				scaleJitter: b.number('scaleJitter'),
+			};
+		},
+		sample(effect, origin, rand, age, out) {
+			const p = effect.styleParams;
+			for (let i = 0; i < effect.count; i++) {
+				const life = C.EmissionMath.lifetime(effect.emission, rand, i);
+				const local = age - C.EmissionMath.birth(effect.emission, rand, i, effect.count);
+				if (local <= 0 || local >= life) continue;
+				const scale = 1 + p.scaleJitter * rand.signed(C.Streams.RADIUS, i, 0);
+				C.jitterInto(_off, p.spread, rand, i);
+				C.emit(effect, rand, i, age, local / life,
+					origin[0] + p.x.at(local) * scale + _off[0],
+					origin[1] + p.y.at(local) * scale + _off[1],
+					origin[2] + p.z.at(local) * scale + _off[2], out);
+			}
+		},
+		stretchVector(effect, age) {
+			const p = effect.styleParams;
+			const step = 1 / 30;
+			const dx = (p.x.at(age + step) - p.x.at(age)) / step;
+			const dy = (p.y.at(age + step) - p.y.at(age)) / step;
+			const dz = (p.z.at(age + step) - p.z.at(age)) / step;
+			if (dx * dx + dy * dy + dz * dz < 1e-6) return null;
+			return [dx, dy, dz];
 		},
 	});
 

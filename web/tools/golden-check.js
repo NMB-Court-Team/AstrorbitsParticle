@@ -3,7 +3,7 @@
  *
  *   node web/tools/golden-check.js
  *
- * 对 9 个测试预设、seed=12345、age ∈ {0, 0.5, 1, 2} 采样，与 golden/<name>.txt 比对：
+ * 按固定种子和年龄采样测试预设，与 golden/<name>.txt 比对。
  * 粒子数必须逐块相等，argb 与位置/尺寸允许的偏差分别单列。
  */
 'use strict';

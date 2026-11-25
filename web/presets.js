@@ -197,6 +197,30 @@
 }`,
 		},
 		{
+			id: 'path', name: '函数路径', icon: 'path', category: 'test', style: 'path',
+			desc: '沿 +X 前进，正弦摆动叠加三次抬头',
+			json: `{
+  "style": "astrorbitsparticle:path",
+  "duration": 6.0,
+  "emission": {"mode": "stream", "count": 700, "window": [0.0, 4.0], "lifetime": 2.0, "lifetimeJitter": 0.04},
+  "physics": {"gravity": 0.0},
+  "appearance": {
+    "sprite": "minecraft:glow",
+    "size": 0.14,
+    "color": "#8AF0FF",
+    "alphaByAge": [[0, 0.0], [0.08, 1.0], [0.85, 0.9], [1, 0.0]]
+  },
+  "visibility": {"requireScene": false, "viewDistance": 160.0},
+  "params": {
+    "x": "6*t",
+    "y": "1.2*sin(8*t)+0.12*t*t*t",
+    "z": "0",
+    "samples": 512,
+    "spread": 0.06
+  }
+}`,
+		},
+		{
 			id: 'rain', name: '雨幕', icon: 'rain', category: 'test', style: 'rain',
 			desc: '20×14×20 体积内循环下落，速度差分层',
 			json: `{
@@ -278,18 +302,82 @@
   "style": "astrorbitsparticle:rain",
   "duration": 20.0,
   "loop": true,
-  "emission": {"mode": "stream", "count": 700, "window": [0.0, 16.0], "lifetime": 4.0, "lifetimeJitter": 0.1},
+  "emission": {"mode": "stream", "count": 700, "window": [0.0, 20.0], "lifetime": 4.0, "lifetimeJitter": 0.1},
   "physics": {"gravity": -4.0},
   "appearance": {
     "sprite": "minecraft:splash_0",
     "size": 0.16,
     "color": "#8FB8FF",
-    "alphaByAge": [[0, 0.0], [0.06, 0.7], [0.94, 0.7], [1, 0.0]],
-    "stretch": 0.12
+    "alphaByAge": [[0, 0.0], [0.06, 0.7], [0.94, 0.7], [1, 0.0]]
   },
-  "splash": {"enabled": true, "color": "#BBD8FF", "count": 4, "size": 0.1, "speed": 1.6, "life": 0.5},
+  "splash": {"enabled": true, "color": "#BBD8FF", "count": 1, "size": 0.18, "speed": 1.2, "life": 0.55},
   "visibility": {"requireScene": false, "viewDistance": 128.0},
   "params": {"direction": [0.15, -1, 0.0], "speedRange": [10.0, 16.0], "area": [24, 12, 24], "wrap": true}
+}`,
+		},
+		{
+			id: 'show-cross-burst', name: '十字喷发', icon: 'path', category: 'show', style: 'path',
+			desc: '沿 X/Z 轴交替对穿，形成旋转的十字光带，结束时炸一发',
+			also: [{
+				id: 'astrorbitsparticle:cross_finale',
+				json: `{
+  "style": "astrorbitsparticle:spherical_burst",
+  "duration": 1.6,
+  "emission": {"mode": "burst", "count": 220, "lifetime": 1.3, "lifetimeJitter": 0.3},
+  "physics": {"gravity": [0, -3, 0], "drag": 0.6},
+  "appearance": {
+    "sprite": "minecraft:glitter_0",
+    "size": 0.3,
+    "color": "#8AF0FF",
+    "alphaByAge": [[0, 1], [0.7, 0.9], [1, 0]]
+  },
+  "visibility": {"requireScene": false, "viewDistance": 128},
+  "params": {"speed": 7.5, "speedJitter": 0.4, "cone": 180}
+}`,
+			}],
+			json: `{
+  "style": "astrorbitsparticle:path",
+  "duration": 8.0,
+  "subEffects": [{"trigger": "end", "id": "astrorbitsparticle:cross_finale"}],
+  "emission": {"mode": "stream", "count": 1200, "window": [0, 8], "lifetime": 2.4, "lifetimeJitter": 0.05},
+  "physics": {"gravity": [0, 0, 0]},
+  "appearance": {
+    "sprite": "minecraft:glow",
+    "size": 0.18,
+    "sizeJitter": 0.25,
+    "color": "#8AF0FF",
+    "sizeByAge": [[0, 1], [1, 0.25]],
+    "alphaByAge": [[0, 0], [0.05, 1], [0.75, 0.85], [1, 0]]
+  },
+  "trail": {"mode": "spawn", "interval": 0.04, "cap": 10, "life": 0.4, "speed": 0.6, "spread": 0.5,
+            "inherit": 0.15, "drag": 1.4, "gravity": -1.8, "sizeScale": 0.2, "alphaScale": 0.1},
+  "visibility": {"requireScene": false, "viewDistance": 128},
+  "params": {
+    "x": "2.8*(1-2*fract(t/1.2))*cos(floor(t/1.2)*pi/2)",
+    "y": "0.12*sin(6*t)",
+    "z": "2.8*(1-2*fract(t/1.2))*sin(floor(t/1.2)*pi/2)",
+    "samples": 1024,
+    "spread": 0.04,
+    "scaleJitter": 0.15
+  }
+}`,
+		},
+		{
+			id: 'show-cubic-swing', name: '三次震荡', icon: 'path', category: 'show', style: 'path',
+			desc: '沿 +X 前进，竖直方向正弦摆动叠加三次抬头',
+			json: `{
+  "style": "astrorbitsparticle:path",
+  "duration": 6.0,
+  "emission": {"mode": "stream", "count": 700, "window": [0.0, 4.0], "lifetime": 2.0, "lifetimeJitter": 0.04},
+  "appearance": {
+    "sprite": "minecraft:glow",
+    "size": 0.14,
+    "color": "#8AF0FF",
+    "alphaByAge": [[0, 0.0], [0.08, 1.0], [0.85, 0.9], [1, 0.0]]
+  },
+  "trail": {"mode": "time", "interval": 0.04, "cap": 6, "sizeScale": 0.8, "alphaScale": 0.66},
+  "visibility": {"requireScene": false, "viewDistance": 160.0},
+  "params": {"x": "6*t", "y": "1.2*sin(8*t)+0.12*t*t*t", "z": "0", "samples": 512, "spread": 0.06}
 }`,
 		},
 		{

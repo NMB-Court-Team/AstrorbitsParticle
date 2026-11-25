@@ -53,6 +53,24 @@
 		return s.replace(/\.?0+$/, '') || '0';
 	};
 
+	// 最近的控制台输出，随反馈一起导出
+	const consoleLog = [];
+	function noteConsole(level, text) {
+		consoleLog.push(`${new Date().toISOString().slice(11, 19)} ${level} ${text}`);
+		if (consoleLog.length > 40) consoleLog.shift();
+		if (typeof window.__AP_ERRORS !== 'undefined' && level === 'error') window.__AP_ERRORS.push(text);
+	}
+	for (const level of ['error', 'warn']) {
+		const original = console[level].bind(console);
+		console[level] = (...args) => {
+			noteConsole(level, args.map((a) => (a instanceof Error ? a.message : String(a))).join(' '));
+			original(...args);
+		};
+	}
+	window.addEventListener('unhandledrejection', (event) => {
+		noteConsole('error', 'unhandled rejection: ' + (event.reason && event.reason.message ? event.reason.message : event.reason));
+	});
+
 	let toastTimer = 0;
 	function toast(text, bad) {
 		const box = $('#toast');
@@ -77,9 +95,16 @@
 		dirty: true,
 		effectName: 'my_effect',
 		outputTab: 'json',
-		rawText: '',
-		rawPainted: null,
+		library: [],
+		libraryActive: null,
+		effectNote: '',
+		docs: [],
+		activeDoc: 0,
+		docSeq: 1,
+		rootDef: null,
+		defPath: [],
 		camera: { yaw: 34, pitch: 15, dist: 22, target: [0, 2.6, 0] },
+		cameraView: { yaw: 34, pitch: 15, dist: 22, target: [0, 2.6, 0] },
 		showGrid: true,
 		useGround: false,
 		spriteMode: 'texture',
@@ -104,19 +129,361 @@
 		return def;
 	}
 
-	function applyPreset(preset, quiet) {
-		const def = normalizeDef(Fx.parseDefinition(preset.json));
-		state.def = def;
+	// ───────────────────────── 标签页 / 多文档 ─────────────────────────
+	function currentDoc() {
+		return state.docs[state.activeDoc] || null;
+	}
+
+	function loadDoc(doc) {
+		state.rootDef = doc.def;
+		state.defPath = [];
+		state.def = doc.def;
+		state.effectName = doc.id;
+		state.effectNote = doc.note || '';
+		state.libraryActive = doc.libraryId || null;
+		$('#effectName').value = doc.id;
 		state.age = 0;
 		state.playing = true;
 		state.dirty = true;
+		syncJsonEditor();
 		rebuildInspector();
 		updateChrome();
-		state.dirty = true;
 		ensureBound();
 		frameEffect();
-		try { setRawText(JSON.stringify(JSON.parse(preset.json), null, 2)); } catch (err) { /* 预设是常量 JSON */ }
-		if (!quiet) notify(`已载入模板：${preset.name}`);
+		renderTabs();
+		renderLibrary();
+	}
+
+	function openDocument(def, id, libraryId, note) {
+		const doc = { key: state.docSeq++, def, id, libraryId: libraryId || null, note: note || '', dirty: false };
+		state.docs.push(doc);
+		state.activeDoc = state.docs.length - 1;
+		loadDoc(doc);
+		return doc;
+	}
+
+	function activateDoc(index) {
+		if (index === state.activeDoc || !state.docs[index]) return;
+		state.activeDoc = index;
+		loadDoc(state.docs[index]);
+	}
+
+	function closeDoc(index) {
+		if (state.docs.length <= 1) {
+			toast('至少保留一个标签页');
+			return;
+		}
+		const closed = state.docs[index];
+		const draftChanged = hasJsonChanges(closed);
+		if (draftChanged && !window.confirm(`关闭「${closed.id}」并丢弃 JSON 草稿？`)) return;
+		state.docs.splice(index, 1);
+		if (state.activeDoc !== index) {
+			if (state.activeDoc > index) state.activeDoc--;
+			renderTabs();
+		} else {
+			state.activeDoc = Math.min(index, state.docs.length - 1);
+			loadDoc(state.docs[state.activeDoc]);
+		}
+		toast(closed.dirty || draftChanged ? `已关闭「${closed.id}」，未保存的改动已丢弃` : `已关闭「${closed.id}」`);
+	}
+
+	/** 改动后只更新当前标签的文字与未保存标记，不重建整个条。 */
+	function syncActiveTab() {
+		const doc = currentDoc();
+		const node = document.querySelector('.tab.on');
+		if (!doc || !node) return;
+		const label = node.querySelector('.label');
+		if (label && label.textContent !== doc.id) label.textContent = doc.id;
+		const dot = node.querySelector('.dot');
+		if (dot) dot.hidden = !doc.dirty && !hasJsonChanges(doc);
+	}
+
+	function renderTabs() {
+		const bar = $('#tabBar');
+		bar.innerHTML = '';
+		state.docs.forEach((doc, index) => {
+			const style = St.styleById(doc.def.style) || St.STYLES[0];
+			const tab = h('button', {
+				class: 'tab' + (index === state.activeDoc ? ' on' : ''),
+				title: `${doc.id}${doc.note ? ' · ' + doc.note : ''} · ${style.title}`,
+				onclick: () => activateDoc(index),
+			},
+				icon('s-' + style.icon),
+				h('span', { class: 'label' }, doc.id),
+				h('span', { class: 'dot', hidden: !doc.dirty && !hasJsonChanges(doc) }),
+				h('span', {
+					class: 'close',
+					title: '关闭标签页',
+					onclick: (event) => { event.stopPropagation(); closeDoc(index); },
+				}, '×'));
+			bar.append(tab);
+		});
+		bar.append(h('button', { class: 'tab-new', title: '新建效果（Ctrl+Alt+N）', onclick: newEffect }, '+'));
+	}
+
+	// ───────────────────────── 效果库（localStorage） ─────────────────────────
+	const LIBRARY_KEY = 'ap.studio.library.v1';
+
+	function loadLibrary() {
+		try {
+			const raw = localStorage.getItem(LIBRARY_KEY);
+			const parsed = raw ? JSON.parse(raw) : [];
+			state.library = Array.isArray(parsed)
+				? parsed.filter((entry) => entry && typeof entry.id === 'string' && typeof entry.json === 'string')
+				: [];
+		} catch (err) {
+			state.library = [];
+		}
+	}
+
+	function persistLibrary() {
+		try {
+			localStorage.setItem(LIBRARY_KEY, JSON.stringify(state.library));
+			return true;
+		} catch (err) {
+			toast('效果库写入失败，改动仅保留在当前页面。可导出库备份。', true);
+			return false;
+		}
+	}
+
+	function libraryEntry(id) {
+		return state.library.find((entry) => entry.id === id) || null;
+	}
+
+	function referenceId(id) {
+		return id.includes(':') ? id : 'astrorbitsparticle:' + id;
+	}
+
+	function libraryTarget(id) {
+		if (!id) return null;
+		const ref = referenceId(id);
+		return libraryEntry(id) || state.library.find((entry) => referenceId(entry.id) === ref) || null;
+	}
+
+	function renderLibrary() {
+		const list = $('#libraryList');
+		$('#libraryCount').textContent = state.library.length ? `${state.library.length} 个` : '空';
+		list.innerHTML = '';
+		if (!state.library.length) {
+			list.append(h('div', { class: 'library-empty' }, '库是空的。改好参数后点「保存」按 id 存进来。'));
+			return;
+		}
+		for (const entry of state.library) {
+			const style = St.styleById(entry.style) || null;
+			const row = h('div', {
+				class: 'library-row' + (entry.id === state.libraryActive ? ' on' : ''),
+				title: `${entry.id}${entry.note ? ' · ' + entry.note : ''} · ${style ? style.title : entry.style}`,
+				onclick: () => openLibraryEffect(entry.id),
+			}, icon(style ? 's-' + style.icon : 'i-branch'), h('b', {}, entry.id),
+			h('small', {}, entry.note || (style ? style.title : '')));
+			row.append(h('button', {
+				class: 'del',
+				title: '从库中删除',
+				onclick: (event) => { event.stopPropagation(); deleteLibraryEntry(entry.id); },
+			}, '×'));
+			list.append(row);
+		}
+	}
+
+	/** 按样式生成一份空白定义：模型默认的发射/物理/外观，参数取该样式的默认值。 */
+	function buildBlankEffect(styleId) {
+		const style = St.styleById(styleId) || St.STYLES[0];
+		return normalizeDef(Fx.parseDefinition({
+			style: style.id,
+			duration: 4,
+			emission: { mode: 'burst', count: 200, lifetime: 4, lifetimeJitter: 0.1 },
+			physics: { gravity: [0, -9.8, 0], drag: 0, wind: [0, 0, 0] },
+			appearance: { sprite: 'minecraft:generic_0', size: 0.2, sizeJitter: 0.15, color: '#FFFFFF' },
+			visibility: { requireScene: false, viewDistance: 128 },
+			params: St.defaultParams(style),
+		}));
+	}
+
+	function nextEffectId() {
+		const taken = new Set(state.library.map((entry) => entry.id));
+		for (const doc of state.docs) taken.add(doc.id);
+		let index = 1;
+		while (taken.has(`effect_${index}`)) index++;
+		return `effect_${index}`;
+	}
+
+	/** 新建空白效果：沿用当前样式，id 取第一个没被占用的 effect_N。 */
+	function newEffect() {
+		const id = nextEffectId();
+		const def = buildBlankEffect(state.def.style);
+		openDocument(def, id, null);
+		toast(`已新建「${id}」（${styleOf(def).title}），改完点「保存」`);
+	}
+
+	/** 存进效果库，并返回库条目。 */
+	function storeEntry(id, def) {
+		const entry = { id, note: '', style: def.style, json: JSON.stringify(Fx.definitionToJson(def), null, 2), updated: Date.now() };
+		const existing = libraryEntry(id);
+		if (existing) Object.assign(existing, entry);
+		else state.library.unshift(entry);
+		return entry;
+	}
+
+	/** 给当前效果新建一个同样式子效果并挂上，父子都存进库。 */
+	function createSubEffect() {
+		if (!canSaveCurrent()) return;
+		const id = nextEffectId();
+		const child = buildBlankEffect(state.def.style);
+		storeEntry(id, child);
+		state.def.subEffects.push({ trigger: 'impact', id: referenceId(id) });
+		const saved = saveCurrentToLibrary();
+		updateOutput();
+		if (saved) toast(`已新建子效果「${id}」并挂上`);
+	}
+
+	/** 模板自带的附属定义：载入模板时放进效果库，子效果才有东西可编辑。 */
+	function importCompanions(preset) {
+		const also = preset.also || [];
+		if (!also.length) return;
+		let changed = false;
+		for (const companion of also) {
+			if (libraryEntry(companion.id)) continue;
+			let style = null;
+			try { style = Fx.parseDefinition(companion.json).style; } catch (err) { style = null; }
+			state.library.unshift({
+				id: companion.id,
+				note: '模板自带',
+				source: 'template',
+				style,
+				json: companion.json,
+				updated: Date.now(),
+			});
+			changed = true;
+		}
+		if (!changed) return;
+		persistLibrary();
+		renderLibrary();
+	}
+
+	function canSaveCurrent() {
+		if (!isValidId(state.effectName)) {
+			toast('请先填写有效的配置 id', true);
+			return false;
+		}
+		if (hasJsonChanges(currentDoc())) {
+			enterJsonEdit();
+			toast('请先应用或丢弃 JSON 草稿', true);
+			return false;
+		}
+		return true;
+	}
+
+	/** 把当前定义按 id 存进效果库，同名覆盖。 */
+	function saveCurrentToLibrary() {
+		if (!canSaveCurrent()) return false;
+		const id = state.effectName;
+		const entry = { id, note: state.effectNote || '', style: activeRoot().style, json: definitionText(), updated: Date.now() };
+		const existing = libraryEntry(id);
+		if (existing) Object.assign(existing, entry);
+		else state.library.unshift(entry);
+		const saved = persistLibrary();
+		state.libraryActive = id;
+		$('#effectName').value = id;
+		const doc = currentDoc();
+		if (doc) {
+			doc.id = id;
+			doc.libraryId = id;
+			doc.note = state.effectNote || '';
+			doc.dirty = !saved;
+		}
+		renderLibrary();
+		renderTabs();
+		refreshSections();
+		updateChrome();
+		if (saved) toast(existing ? `已更新「${id}」` : `已保存「${id}」到效果库`);
+		return saved;
+	}
+
+	function openLibraryEffect(id) {
+		const entry = libraryEntry(id);
+		if (!entry) return;
+		const opened = state.docs.find((doc) => doc.libraryId === id);
+		if (opened) {
+			activateDoc(state.docs.indexOf(opened));
+			return;
+		}
+		let parsed;
+		try {
+			parsed = normalizeDef(Fx.parseDefinition(entry.json));
+		} catch (err) {
+			toast('库里的定义解析失败：' + err.message, true);
+			return;
+		}
+		openDocument(parsed, id, id, entry.note);
+		toast(`已载入「${id}」`);
+	}
+
+	function deleteLibraryEntry(id) {
+		state.library = state.library.filter((entry) => entry.id !== id);
+		if (state.libraryActive === id) state.libraryActive = null;
+		const saved = persistLibrary();
+		renderLibrary();
+		refreshSections();
+		if (saved) toast(`已删除「${id}」`);
+	}
+
+	function exportLibrary() {
+		if (!state.library.length) { toast('效果库是空的', true); return; }
+		downloadFile('astrorbitsparticle-effects.json', JSON.stringify(state.library, null, 2), 'application/json');
+	}
+
+	function importLibraryFile(file) {
+		const reader = new FileReader();
+		reader.onload = () => {
+			try {
+				const parsed = JSON.parse(String(reader.result));
+				if (!Array.isArray(parsed)) throw new Error('顶层不是数组');
+				const imported = new Map();
+				for (const entry of parsed) {
+					if (!entry || typeof entry.id !== 'string' || !isValidId(entry.id) || typeof entry.json !== 'string') {
+						throw new Error('条目缺少有效的 id 或 JSON 定义');
+					}
+					Fx.parseDefinition(entry.json);
+					imported.set(entry.id, entry);
+				}
+				const library = new Map(state.library.map((entry) => [entry.id, entry]));
+				for (const [id, entry] of imported) library.set(id, entry);
+				state.library = [...library.values()];
+				const saved = persistLibrary();
+				renderLibrary();
+				refreshSections();
+				if (saved) toast(`已导入 ${imported.size} 个效果`);
+			} catch (err) {
+				toast('导入失败：' + err.message, true);
+			}
+		};
+		reader.onerror = () => toast('读取效果库文件失败', true);
+		reader.readAsText(file);
+	}
+
+	function applyPreset(preset, quiet) {
+		const def = normalizeDef(Fx.parseDefinition(preset.json));
+		importCompanions(preset);
+		if (quiet) {
+			// 首屏由 URL 参数指定预设：直接替换第一个标签的内容
+			state.rootDef = def;
+			state.defPath = [];
+			state.def = def;
+			const doc = currentDoc();
+			if (doc) { doc.def = def; doc.dirty = false; }
+			state.age = 0;
+			state.playing = true;
+			state.dirty = true;
+			state.libraryActive = null;
+			rebuildInspector();
+			updateChrome();
+			ensureBound();
+			frameEffect();
+			renderTabs();
+			return;
+		}
+		openDocument(def, nextEffectId(), null);
+		notify(`已载入模板：${preset.name}`);
 	}
 
 	/**
@@ -140,6 +507,24 @@
 	}
 
 	/** 地面取在「粒子最低处附近」，保证水平面真的能被下落粒子穿过。 */
+	/** 定义是否需要地面才能看到落点。 */
+	function wantsGround(def) {
+		if (def.splash) return true;
+		return (def.subEffects || []).some((entry) => entry.trigger === 'impact' || entry.trigger === 'particle_end');
+	}
+
+	/** 开关地面平面，并同步播放器的溅射检测面。 */
+	function enableGround(on) {
+		state.useGround = on;
+		const box = $('#chkGround');
+		if (box) box.checked = on;
+		state.groundY = on ? autoGroundY() : null;
+		if (state.playback) {
+			state.playback.groundY = state.groundY;
+			state.playback.resetSplash();
+		}
+	}
+
 	function autoGroundY() {
 		const playback = state.playback;
 		if (!playback) return -6;
@@ -162,9 +547,16 @@
 	}
 
 	const liveRefreshers = new Set();
+	// 曲线编辑器在窗口尺寸变化时需要按新宽度重画；统一登记，重建时清空
+	const curveRenderers = new Set();
 
 	function commit(options) {
 		state.dirty = true;
+		const doc = currentDoc();
+		if (doc) {
+			doc.dirty = true;
+			syncActiveTab();
+		}
 		for (const refresh of liveRefreshers) refresh();
 		if (options && options.structure) rebuildInspector();
 	}
@@ -172,7 +564,7 @@
 	// ───────────────────────── 预览渲染 ─────────────────────────
 	const canvas = $('#view');
 	const ctx = canvas.getContext('2d');
-	const view = { w: 800, h: 500, dpr: 1, focal: 600 };
+	const view = { w: 800, h: 500, dpr: 1, focal: 600, fov: 62 * DEG };
 
 	// ── 贴图 ──
 	// assets/particles/manifest.js 声明 sprite id → 图片文件；没有图片时回落到程序化形状。
@@ -240,12 +632,16 @@
 			textureId = 10000 + window.APShapes.SHAPES.indexOf(shape);
 			source = baseShape(shape);
 		}
+		// 白色 = 不上色，直接画贴图本身（与原版 color*texture 在 color=白 时一致）
+		if ((argb & 0xffffff) === 0xffffff) return source;
+
 		const r = ((argb >>> 16) & 0xff) >> 3;
 		const g = ((argb >>> 8) & 0xff) >> 3;
 		const b = (argb & 0xff) >> 3;
 		const key = ((textureId * 32 + r) * 32 + g) * 32 + b;
 		let canvas = tintCache.get(key);
 		if (canvas) return canvas;
+
 		// 按贴图原始分辨率上色：原版粒子贴图常见 8×8，放大会糊成一团灰雾
 		const width = source.width || SHAPE;
 		const height = source.height || SHAPE;
@@ -253,10 +649,14 @@
 		canvas.width = width;
 		canvas.height = height;
 		const g2 = canvas.getContext('2d');
-		g2.drawImage(source, 0, 0);
-		g2.globalCompositeOperation = 'source-in';
+		// 原版是 color * texture：先铺色，再用 multiply 叠贴图保留自身明暗，最后用贴图恢复 alpha
 		g2.fillStyle = `rgb(${(r << 3) | (r >> 2)},${(g << 3) | (g >> 2)},${(b << 3) | (b >> 2)})`;
 		g2.fillRect(0, 0, width, height);
+		g2.globalCompositeOperation = 'multiply';
+		g2.drawImage(source, 0, 0);
+		g2.globalCompositeOperation = 'destination-in';
+		g2.drawImage(source, 0, 0);
+
 		if (tintCache.size > 900) tintCache.clear();
 		tintCache.set(key, canvas);
 		return canvas;
@@ -292,8 +692,19 @@
 		return files[(bits >>> 1) % files.length];
 	}
 
-	function cameraBasis() {
-		const cam = state.camera;
+	/** 轨道相机的平滑量：state.camera 是目标值，cameraBasis 用跟随后的一帧值。 */
+	function updateCamera(dt) {
+		const to = state.camera;
+		const current = state.cameraView;
+		const k = 1 - Math.exp(-dt * 14);
+		current.yaw += (to.yaw - current.yaw) * k;
+		current.pitch += (to.pitch - current.pitch) * k;
+		current.dist += (to.dist - current.dist) * k;
+		for (let i = 0; i < 3; i++) current.target[i] += (to.target[i] - current.target[i]) * k;
+	}
+
+	/** 由任意相机状态算出基向量；投影用平滑后的 cameraView，取景用目标值。 */
+	function cameraBasisFor(cam) {
 		const yaw = cam.yaw * DEG;
 		const pitch = cam.pitch * DEG;
 		const cp = Math.cos(pitch);
@@ -303,7 +714,8 @@
 			cam.target[2] + cam.dist * cp * Math.cos(yaw),
 		];
 		const fwd = Core.vnorm(cam.target[0] - pos[0], cam.target[1] - pos[1], cam.target[2] - pos[2]);
-		let right = [fwd[2], 0, -fwd[0]];
+		// right = fwd × 世界上方，屏幕 +x；写成 [fwd.z, 0, -fwd.x] 会让整幅画面左右镜像
+		let right = [-fwd[2], 0, fwd[0]];
 		if (Core.vlen(right[0], right[1], right[2]) < 1e-6) right = [1, 0, 0];
 		else right = Core.vnorm(right[0], right[1], right[2]);
 		const up = [
@@ -311,7 +723,11 @@
 			right[2] * fwd[0] - right[0] * fwd[2],
 			right[0] * fwd[1] - right[1] * fwd[0],
 		];
-		return { pos, fwd, right, up: [-up[0], -up[1], -up[2]] };
+		return { pos, fwd, right, up };
+	}
+
+	function cameraBasis() {
+		return cameraBasisFor(state.cameraView);
 	}
 
 	// 投影结果写进复用数组，避免逐粒子分配
@@ -322,7 +738,7 @@
 		const dy = y - cam.pos[1];
 		const dz = z - cam.pos[2];
 		const depth = dx * cam.fwd[0] + dy * cam.fwd[1] + dz * cam.fwd[2];
-		if (depth <= 0.08) return null;
+		if (depth <= NEAR) return null;
 		const sx = (dx * cam.right[0] + dy * cam.right[1] + dz * cam.right[2]);
 		const sy = (dx * cam.up[0] + dy * cam.up[1] + dz * cam.up[2]);
 		const s = view.focal / depth;
@@ -333,6 +749,145 @@
 		return proj;
 	}
 
+	const NEAR = 0.1;
+
+	function depthOf(cam, x, y, z) {
+		return (x - cam.pos[0]) * cam.fwd[0] + (y - cam.pos[1]) * cam.fwd[1] + (z - cam.pos[2]) * cam.fwd[2];
+	}
+
+	/**
+	 * 把线段裁到近平面再投影。端点落到相机背后时裁掉那一段，
+	 * 而不是整条丢掉（近距离网格消失）或贴着近平面投影出天量坐标（轴被拉长）。
+	 */
+	function clipSegmentNear(cam, a, b) {
+		const da = depthOf(cam, a[0], a[1], a[2]);
+		const db = depthOf(cam, b[0], b[1], b[2]);
+		if (da < NEAR && db < NEAR) return null;
+		if (da >= NEAR && db >= NEAR) return [a, b];
+		const clipDepth = NEAR * 1.01;
+		const t = (clipDepth - da) / (db - da);
+		const mid = [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t];
+		return da < NEAR ? [mid, b] : [a, mid];
+	}
+
+	function drawWorldLine(cam, a, b, style, width) {
+		const clipped = clipSegmentNear(cam, a, b);
+		if (!clipped) return;
+		const pa = project(cam, clipped[0][0], clipped[0][1], clipped[0][2]);
+		if (!pa) return;
+		const ax = proj[0], ay = proj[1];
+		const pb = project(cam, clipped[1][0], clipped[1][1], clipped[1][2]);
+		if (!pb) return;
+		ctx.strokeStyle = style;
+		ctx.lineWidth = width || 1;
+		ctx.beginPath();
+		ctx.moveTo(ax, ay);
+		ctx.lineTo(proj[0], proj[1]);
+		ctx.stroke();
+	}
+
+	/** 单一平面的 Sutherland–Hodgman 裁剪，供地面四边形使用。 */
+	function clipPolygonNear(cam, points) {
+		const out = [];
+		for (let i = 0; i < points.length; i++) {
+			const a = points[i];
+			const b = points[(i + 1) % points.length];
+			const da = depthOf(cam, a[0], a[1], a[2]);
+			const db = depthOf(cam, b[0], b[1], b[2]);
+			if (da >= NEAR) out.push(a);
+			if ((da >= NEAR) !== (db >= NEAR)) {
+				const t = (NEAR * 1.01 - da) / (db - da);
+				out.push([a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t]);
+			}
+		}
+		return out;
+	}
+
+	// ── 视图交互用到的取景函数（模块作用域，调试与测试直接调用） ──
+	const canvasRect = () => canvas.getBoundingClientRect();
+
+	function cameraPan(dx, dy) {
+		const cam = cameraBasis();
+		const worldPerPixel = 2 * state.cameraView.dist * Math.tan(view.fov / 2) / view.h;
+		const target = state.camera.target;
+		target[0] += (-cam.right[0] * dx + cam.up[0] * dy) * worldPerPixel;
+		target[1] += (-cam.right[1] * dx + cam.up[1] * dy) * worldPerPixel;
+		target[2] += (-cam.right[2] * dx + cam.up[2] * dy) * worldPerPixel;
+	}
+
+	/** 光标射线与过 target 的焦平面的交点，用于双击对准。 */
+	function pointUnderCursor(event) {
+		const rect = canvasRect();
+		const ndcX = ((event.clientX - rect.left) / rect.width) * 2 - 1;
+		const ndcY = 1 - ((event.clientY - rect.top) / rect.height) * 2;
+		const cam = cameraBasisFor(state.camera);
+		const tanHalf = Math.tan(view.fov / 2);
+		const aspect = view.w / Math.max(1, view.h);
+		let dir = [
+			cam.fwd[0] + cam.right[0] * ndcX * tanHalf * aspect + cam.up[0] * ndcY * tanHalf,
+			cam.fwd[1] + cam.right[1] * ndcX * tanHalf * aspect + cam.up[1] * ndcY * tanHalf,
+			cam.fwd[2] + cam.right[2] * ndcX * tanHalf * aspect + cam.up[2] * ndcY * tanHalf,
+		];
+		const length = Core.vlen(dir[0], dir[1], dir[2]);
+		if (length < 1e-6) return null;
+		dir = [dir[0] / length, dir[1] / length, dir[2] / length];
+		const denom = dir[0] * cam.fwd[0] + dir[1] * cam.fwd[1] + dir[2] * cam.fwd[2];
+		if (denom < 0.15) return null;
+		const distance = state.camera.dist / denom;
+		if (!Number.isFinite(distance) || distance <= 0) return null;
+		return [
+			cam.pos[0] + dir[0] * distance,
+			cam.pos[1] + dir[1] * distance,
+			cam.pos[2] + dir[2] * distance,
+		];
+	}
+
+	/** 光标附近的粒子：画面上离光标最近、屏幕尺寸最大的那颗。 */
+	function pickUnderCursor(event) {
+		const buffer = state.lastBuffer;
+		if (!buffer || buffer.count === 0) return null;
+		const rect = canvasRect();
+		const mx = event.clientX - rect.left;
+		const my = event.clientY - rect.top;
+		const cam = cameraBasisFor(state.camera);
+		let best = null;
+		let bestScore = 0;
+		for (let i = 0; i < buffer.count; i++) {
+			const p = project(cam, buffer.x[i], buffer.y[i], buffer.z[i]);
+			if (!p) continue;
+			const distance = Math.hypot(proj[0] - mx, proj[1] - my);
+			if (distance > 24) continue;
+			const score = buffer.size[i] / (distance + 4);
+			if (score > bestScore) {
+				bestScore = score;
+				best = [buffer.x[i], buffer.y[i], buffer.z[i]];
+			}
+		}
+		return best;
+	}
+
+	/** 滚轮只改到目标的距离，观察中心不动：地板、坐标轴都不会跟着漂。 */
+	function zoomAt(event) {
+		const factor = Math.exp(event.deltaY * 0.0016);
+		state.camera.dist = clamp(state.camera.dist * factor, 0.25, 220);
+	}
+
+	/** 双击把观察中心对到光标处（对到粒子本身）。 */
+	function focusAt(event) {
+		const focus = pickUnderCursor(event) || pointUnderCursor(event);
+		if (!focus) return;
+		state.camera.target = focus;
+	}
+
+	/** 某档间距下要画的网格线坐标，起点对齐到 step 的整数倍。 */
+	function gridLines(distance, step) {
+		const half = clamp(distance * 3, 24, 160);
+		const start = Math.ceil(-half / step) * step;
+		const lines = [];
+		for (let i = start; i <= half + 1e-6; i += step) lines.push(i);
+		return lines;
+	}
+
 	function resize() {
 		const rect = canvas.parentElement.getBoundingClientRect();
 		view.w = Math.max(120, Math.round(rect.width));
@@ -340,90 +895,86 @@
 		view.dpr = Math.min(2, window.devicePixelRatio || 1);
 		canvas.width = Math.round(view.w * view.dpr);
 		canvas.height = Math.round(view.h * view.dpr);
-		view.focal = (view.h / 2) / Math.tan(31 * DEG);
+		view.focal = (view.h / 2) / Math.tan(view.fov / 2);
 	}
 
 	function drawBackground(cam) {
 		const sky = ctx.createLinearGradient(0, 0, 0, view.h);
-		sky.addColorStop(0, '#0a0d13');
-		sky.addColorStop(0.55, '#121a16');
-		sky.addColorStop(1, '#1b2418');
+		sky.addColorStop(0, '#1c1f22');
+		sky.addColorStop(0.55, '#212528');
+		sky.addColorStop(1, '#262a2d');
 		ctx.fillStyle = sky;
 		ctx.fillRect(0, 0, view.w, view.h);
 
 		// 远处地平线的一点光
 		const glow = ctx.createRadialGradient(view.w * 0.5, view.h * 0.62, 0, view.w * 0.5, view.h * 0.62, view.w * 0.55);
-		glow.addColorStop(0, 'rgba(66,165,0,.10)');
-		glow.addColorStop(1, 'rgba(66,165,0,0)');
+		glow.addColorStop(0, 'rgba(255,255,255,.035)');
+		glow.addColorStop(1, 'rgba(255,255,255,0)');
 		ctx.fillStyle = glow;
 		ctx.fillRect(0, 0, view.w, view.h);
 
 		if (!state.showGrid) return;
 
-		// 地面网格：以 2 格为单位；打开「地面」后网格贴在地面平面上
+		// 地面网格：两级间距交叉淡入，跨阈值时不会突然变密或变稀
 		const gridY = state.useGround ? (state.groundY || 0) : 0;
-		const R = 24;
-		ctx.lineWidth = 1;
-		for (let i = -R; i <= R; i += 2) {
-			for (const axis of [0, 2]) {
-				const a = axis === 0 ? [i, gridY, -R] : [-R, gridY, i];
-				const b = axis === 0 ? [i, gridY, R] : [R, gridY, i];
-				const pa = project(cam, a[0], a[1], a[2]);
-				if (!pa) continue;
-				const ax = proj[0], ay = proj[1];
-				const pb = project(cam, b[0], b[1], b[2]);
-				if (!pb) continue;
-				const strength = 1 - clamp(Math.abs(i) / R, 0, 1);
-				ctx.strokeStyle = `rgba(120,160,90,${0.05 + strength * 0.16})`;
-				ctx.beginPath();
-				ctx.moveTo(ax, ay);
-				ctx.lineTo(proj[0], proj[1]);
-				ctx.stroke();
+		const cameraDistance = state.cameraView.dist;
+		const half = clamp(cameraDistance * 3, 24, 160);
+		const level = clamp(Math.log2(Math.max(cameraDistance, 0.5) / 6), 0, 4);
+		const coarse = Math.pow(2, Math.floor(level));
+		const fine = coarse * 2;
+		const blend = level - Math.floor(level);
+		const drawGrid = (step, weight) => {
+			if (weight <= 0.004) return;
+			// 从 step 的整数倍起画：half 随距离连续变化，若从 -half 起画，整张网格会跟着滑动
+			for (const i of gridLines(cameraDistance, step)) {
+				const fade = 1 - clamp(Math.abs(i) / half, 0, 1);
+				const alpha = ((0.03 + fade * 0.12) * weight).toFixed(3);
+				const style = `rgba(120,160,90,${alpha})`;
+				drawWorldLine(cam, [i, gridY, -half], [i, gridY, half], style);
+				drawWorldLine(cam, [-half, gridY, i], [half, gridY, i], style);
 			}
-		}
+		};
+		drawGrid(coarse, 1 - blend);
+		drawGrid(fine, blend);
 
 		// 地面平面（splash 检测面）
 		if (state.useGround) {
 			const gy = state.groundY || 0;
-			const corners = [[-14, gy, -14], [14, gy, -14], [14, gy, 14], [-14, gy, 14]];
-			const pts = corners.map((c) => {
-				const p = project(cam, c[0], c[1], c[2]);
-				return p ? [proj[0], proj[1]] : null;
-			});
-			if (pts.every(Boolean)) {
+			const clipped = clipPolygonNear(cam, [[-14, gy, -14], [14, gy, -14], [14, gy, 14], [-14, gy, 14]]);
+			if (clipped.length >= 3) {
 				ctx.beginPath();
-				ctx.moveTo(pts[0][0], pts[0][1]);
-				for (let i = 1; i < 4; i++) ctx.lineTo(pts[i][0], pts[i][1]);
+				for (let i = 0; i < clipped.length; i++) {
+					const p = project(cam, clipped[i][0], clipped[i][1], clipped[i][2]);
+					if (!p) continue;
+					if (i === 0) ctx.moveTo(proj[0], proj[1]);
+					else ctx.lineTo(proj[0], proj[1]);
+				}
 				ctx.closePath();
-				ctx.fillStyle = 'rgba(58,84,38,.42)';
+				ctx.fillStyle = 'rgba(255,255,255,.045)';
 				ctx.fill();
-				ctx.strokeStyle = 'rgba(150,200,90,.35)';
+				ctx.strokeStyle = 'rgba(255,255,255,.16)';
 				ctx.lineWidth = 1.5;
 				ctx.stroke();
 			}
 		}
 
 		// 原点坐标轴
+		const origin = state.origin || [0, 0, 0];
+		// 轴长固定，画面里只有相机在动；贴得太近时淡出
+		const axisLength = 3.2;
+		const axisFade = clamp((cameraDistance - 0.35) / 0.5, 0, 1);
 		const axes = [
-			[[3.2, 0, 0], 'rgba(220,90,90,.65)'],
-			[[0, 3.2, 0], 'rgba(140,210,90,.65)'],
-			[[0, 0, 3.2], 'rgba(110,170,240,.65)'],
+			[[axisLength, 0, 0], `rgba(220,90,90,${(0.75 * axisFade).toFixed(3)})`],
+			[[0, axisLength, 0], `rgba(140,210,90,${(0.75 * axisFade).toFixed(3)})`],
+			[[0, 0, axisLength], `rgba(110,170,240,${(0.75 * axisFade).toFixed(3)})`],
 		];
 		for (const [dir, color] of axes) {
-			const p = project(cam, dir[0], dir[1], dir[2]);
-			if (!p) continue;
-			const bx = proj[0], by = proj[1];
-			const o = project(cam, 0, 0, 0);
-			if (!o) continue;
-			ctx.strokeStyle = color;
-			ctx.lineWidth = 1.4;
-			ctx.beginPath();
-			ctx.moveTo(proj[0], proj[1]);
-			ctx.lineTo(bx, by);
-			ctx.stroke();
+			drawWorldLine(cam, origin, [origin[0] + dir[0], origin[1] + dir[1], origin[2] + dir[2]], color, 1.6);
+			const tip = project(cam, origin[0] + dir[0], origin[1] + dir[1], origin[2] + dir[2]);
+			if (!tip) continue;
 			ctx.fillStyle = color;
 			ctx.beginPath();
-			ctx.arc(bx, by, 2.4, 0, Math.PI * 2);
+			ctx.arc(proj[0], proj[1], 2.4, 0, Math.PI * 2);
 			ctx.fill();
 		}
 	}
@@ -569,12 +1120,21 @@
 		state.origin = origin;
 		const playback = new Fx.Playback(bound, state.seed, origin, {
 			scale: 1,
-			groundY: state.useGround ? 0 : null,
+			groundY: state.useGround ? state.groundY : null,
 			viewYaw: state.camera.yaw + 180,
 			viewPitch: -state.camera.pitch,
 		});
 		state.playback = playback;
 		state.splashAcc = 0;
+		// 溅射、碰撞与粒子消失都发生在世界的地面上；预览没有方块，用地面平面代替。
+		// 切模板时按新定义重算高度，避免沿用上一个模板的地面。
+		if (state.useGround) {
+			state.groundY = autoGroundY();
+			state.playback.groundY = state.groundY;
+			state.playback.resetSplash();
+		} else if (wantsGround(state.def)) {
+			enableGround(true);
+		}
 		if (state.age > 0) {
 			if (!state.def.loop && state.age >= state.def.duration) playback.stop(state.def.duration);
 		}
@@ -604,6 +1164,7 @@
 		if (dt > 0) state.fps = state.fps ? state.fps * 0.9 + (1 / dt) * 0.1 : 1 / dt;
 
 		ensureBound();
+		updateCamera(dt);
 
 		const duration = state.def.duration;
 		if (state.playing && state.playback) {
@@ -640,9 +1201,14 @@
 		let shown = 0;
 		if (state.playback && state.bound) {
 			const buffer = state.playback.frame(state.age);
+			state.lastBuffer = buffer;
 			shown = drawParticles(cam, buffer, state.bound);
 			$('#hudCount').textContent = buffer.count;
-			$('#hudBudget').textContent = state.playback.maxParticles;
+			$('#hudBudget').textContent = state.playback.budgetParticles;
+			const trailRow = $('#hudTrailRow');
+			const trailCount = state.playback.trailMaxParticles;
+			trailRow.hidden = !trailCount;
+			if (trailCount) $('#hudTrail').textContent = trailCount;
 			$('#hudStride').textContent = Math.max(1, Math.ceil(buffer.count / 9000));
 		} else {
 			$('#hudCount').textContent = '0';
@@ -861,7 +1427,14 @@
 		const svg = document.createElementNS(SVG_NS, 'svg');
 		const foot = h('div', { class: 'curve-editor-foot' });
 		const rangeHint = h('span', {}, 'u 0→1，点右键删除');
-		const resetBtn = h('button', { type: 'button', onclick: () => { points = opts.defaultPoints.slice(); emit(); } }, '重置');
+		const resetBtn = h('button', {
+			type: 'button',
+			onclick: () => {
+				points = opts.defaultPoints.slice();
+				render();
+				emit();
+			},
+		}, '重置');
 		foot.append(rangeHint, resetBtn);
 		wrap.append(svg, foot);
 
@@ -890,15 +1463,15 @@
 					stroke: '#e5e8db', 'stroke-width': 1,
 				}));
 			}
-			svg.append(svgEl('line', { x1: 0, y1: hgt - 1, x2: w, y2: hgt - 1, stroke: '#d3d7c7', 'stroke-width': 1 }));
+			svg.append(svgEl('line', { x1: 0, y1: hgt - 1, x2: w, y2: hgt - 1, stroke: '#3a4146', 'stroke-width': 1 }));
 			const pts = [];
 			for (let i = 0; i < points.length; i += 2) pts.push([points[i] * w, (1 - points[i + 1]) * hgt]);
 			svg.append(svgEl('path', {
 				d: pts.map((p, i) => (i === 0 ? 'M' : 'L') + p[0].toFixed(1) + ' ' + p[1].toFixed(1)).join(' '),
-				fill: 'none', stroke: '#42a500', 'stroke-width': 1.8,
+				fill: 'none', stroke: '#57b52b', 'stroke-width': 1.8,
 			}));
 			pts.forEach((p, index) => {
-				const circle = svgEl('circle', { cx: p[0], cy: p[1], r: 3.6, fill: '#fff', stroke: '#42a500', 'stroke-width': 1.6 });
+				const circle = svgEl('circle', { cx: p[0], cy: p[1], r: 3.6, fill: '#22262a', stroke: '#57b52b', 'stroke-width': 1.6 });
 				circle.style.cursor = 'grab';
 				circle.dataset.index = String(index * 2);
 				svg.append(circle);
@@ -933,7 +1506,7 @@
 		svg.addEventListener('pointerdown', (event) => {
 			if (event.button !== 0) return;
 			event.preventDefault();
-			svg.setPointerCapture(event.pointerId);
+			try { svg.setPointerCapture(event.pointerId); } catch (err) { /* 合成事件没有真实指针 */ }
 			const { u, v } = coords(event);
 			let index = -1;
 			const target = event.target.closest('circle');
@@ -977,7 +1550,7 @@
 		}
 
 		render();
-		window.addEventListener('resize', render);
+		curveRenderers.add(render);
 		return { el: wrap };
 	}
 
@@ -1185,13 +1758,14 @@
 	// ───────────────────────── Inspector ─────────────────────────
 	const SECTIONS = [
 		{ id: 'base', icon: 'i-clock', title: '基础', note: () => `${fmtNum(state.def.duration, 2)}s${state.def.loop ? ' · 循环' : ''}` },
+		{ id: 'params', icon: 'i-sliders', title: '样式参数', note: () => styleOf(state.def).title },
 		{ id: 'emission', icon: 'i-emission', title: '发射', note: () => `${state.def.emission.mode} · ${state.def.emission.count}` },
 		{ id: 'physics', icon: 'i-gravity', title: '物理', note: () => `重力 ${fmtNum(state.def.physics.gravity[1], 1)}` },
 		{ id: 'appearance', icon: 'i-palette', title: '外观', note: () => state.def.appearance.blend },
 		{ id: 'trail', icon: 'i-trail', title: '轨迹', note: () => (state.def.trail ? `${state.def.trail.mode} ×${state.def.trail.cap}` : '关闭') },
 		{ id: 'splash', icon: 'i-splash', title: '溅射', note: () => (state.def.splash ? `${state.def.splash.count} 颗` : '关闭') },
 		{ id: 'visibility', icon: 'i-eye', title: '可见性', note: () => `${fmtNum(state.def.visibility.viewDistance, 0)} 格` },
-		{ id: 'params', icon: 'i-sliders', title: '样式参数', note: () => styleOf(state.def).title },
+		{ id: 'sub', icon: 'i-branch', title: '子效果', note: () => (state.def.subEffects.length ? `${state.def.subEffects.length} 条` : '关闭') },
 	];
 
 	const sectionNodes = new Map();
@@ -1214,13 +1788,28 @@
 	function rebuildInspector() {
 		const inspector = $('#inspector');
 		liveRefreshers.clear();
+		curveRenderers.clear();
 		inspector.innerHTML = '';
+		if (state.defPath.length) {
+			const rootStyle = St.styleById(activeRoot().style);
+			const trail = [h('button', { class: 'defpath-item', onclick: () => exitNested(0) },
+				rootStyle ? rootStyle.title : '根定义')];
+			state.defPath.forEach((frame, depth) => {
+				trail.push(h('span', { class: 'defpath-sep' }, '›'));
+				trail.push(h('button', {
+					class: 'defpath-item' + (depth === state.defPath.length - 1 ? ' on' : ''),
+					onclick: () => exitNested(depth + 1),
+				}, `子效果 #${frame.index + 1}（${frame.parent.subEffects[frame.index].trigger}）`));
+			});
+			inspector.append(h('div', { class: 'defpath' }, h('span', { class: 'defpath-label' }, '嵌套'), trail));
+		}
 		for (const spec of SECTIONS) inspector.append(buildSectionShell(spec));
 		refreshSections();
 	}
 
 	function refreshSections() {
 		liveRefreshers.clear();
+		curveRenderers.clear();
 		for (const [id, entry] of sectionNodes) {
 			entry.body.innerHTML = '';
 			const builder = BUILDERS[id];
@@ -1237,8 +1826,154 @@
 
 	// 各分区内容
 	const BUILDERS = {
+		sub(body) {
+			const def = state.def;
+			if (!Array.isArray(def.subEffects)) def.subEffects = [];
+
+			const header = h('div', { style: 'display:flex;gap:6px;align-items:center;flex-wrap:wrap' },
+				h('button', {
+					class: 'btn btn-mini btn-primary',
+					onclick: () => {
+						def.subEffects.push({ trigger: 'impact', id: '' });
+						commit({ structure: true });
+						updateOutput();
+					},
+				}, '+ 添加'),
+				h('button', {
+					class: 'btn btn-mini',
+					title: '按当前样式新建一个空白效果，存进库并挂成子效果',
+					onclick: () => createSubEffect(),
+				}, '新建并挂上'),
+				h('span', { class: 'sub-note', style: 'margin:0' }, '最多 8 条，同一触发时机可以有多条。'));
+			body.append(header);
+
+			// 命名预设：点一下内联一份现成定义，之后照常逐项调
+			const presetRow = h('div', { class: 'preset-tags', style: 'margin-top:6px' },
+				h('span', { class: 'sub-note', style: 'margin:0' }, '预设'),
+				Object.entries(Fx.SUB_EFFECT_PRESETS).map(([name, preset]) => h('span', {
+					class: 'preset-tag',
+					title: `内联一份「${name}」定义（${preset.trigger}）`,
+					onclick: () => {
+						def.subEffects.push({
+							trigger: preset.trigger,
+							effect: Fx.parseDefinition(preset.json),
+						});
+						commit({ structure: true });
+						updateOutput();
+					},
+				}, name)));
+			body.append(presetRow);
+
+			if (!def.subEffects.length) {
+				body.append(h('div', { class: 'sub-note' }, '添加子效果后，可以选择库中的定义或输入目标 id。'));
+				return;
+			}
+
+			const libraryIds = state.library.map((entry) => entry.id);
+			def.subEffects.forEach((entry, index) => {
+				const card = h('div', { class: 'sub-card' });
+				const title = h('div', { class: 'sub-title' },
+					icon('i-branch'),
+					h('span', {}, `#${index + 1}`),
+					h('span', {
+						class: 'del',
+						style: 'margin-left:auto;cursor:pointer',
+						title: '删除这条子效果',
+						onclick: () => {
+							def.subEffects.splice(index, 1);
+							commit({ structure: true });
+							updateOutput();
+						},
+					}, '×'));
+				card.append(title);
+
+				card.append(h('div', { style: 'display:flex;align-items:center;gap:5px;margin-top:5px;flex-wrap:wrap' },
+					segmentedControl({
+						value: entry.trigger,
+						options: [['end', '结束'], ['impact', '碰撞'], ['particle_end', '消失']],
+						onChange: (value) => {
+							entry.trigger = value;
+							commit({ structure: true });
+							updateOutput();
+						},
+					}).el));
+
+				if (entry.effect) {
+					const inlineStyle = St.styleById(entry.effect.style);
+					card.append(h('div', { class: 'sub-meta' },
+						`内联定义 · ${inlineStyle ? inlineStyle.title : entry.effect.style}`));
+					card.append(h('div', { class: 'sub-actions' },
+						h('button', { class: 'btn btn-mini btn-primary', onclick: () => enterNested(index) }, '编辑此效果')));
+					body.append(card);
+					return;
+				}
+
+				const target = libraryTarget(entry.id);
+				const select = h('select', { class: 'sel', style: 'margin-top:5px' });
+				select.append(h('option', { value: '' }, libraryIds.length ? '（从效果库选择）' : '（库为空）'));
+				for (const id of libraryIds) select.append(h('option', { value: id }, id));
+				select.value = target?.id ?? '';
+				const custom = h('input', { class: 'txt', value: entry.id, spellcheck: 'false', style: 'margin-top:3px' });
+				select.addEventListener('change', () => {
+					if (!select.value) return;
+					entry.id = referenceId(select.value);
+					commit({ structure: true });
+					updateOutput();
+				});
+				custom.addEventListener('change', () => {
+					const id = custom.value.trim();
+					if (id && !isValidId(id)) {
+						toast(INVALID_ID_HINT, true);
+						custom.value = entry.id;
+						return;
+					}
+					entry.id = id ? referenceId(id) : '';
+					commit({ structure: true });
+					updateOutput();
+				});
+				card.append(h('div', { class: 'vec', style: 'flex-direction:column;gap:3px' }, select, custom));
+
+				let targetStyle = target ? St.styleById(target.style) : null;
+				if (!targetStyle && target) {
+					try { targetStyle = St.styleById(Fx.parseDefinition(target.json).style); } catch (err) { targetStyle = null; }
+				}
+				card.append(h('div', { class: 'sub-meta' },
+					target
+						? `${targetStyle ? targetStyle.title : '未知样式'} · 已存入效果库`
+						: (entry.id ? '本地效果库里没有这个 id' : '还没有选目标')));
+
+				if (target) {
+					card.append(h('div', { class: 'sub-actions' },
+						h('button', { class: 'btn btn-mini', onclick: () => openLibraryEffect(target.id) }, '编辑此效果')));
+				}
+				if (entry.id && referenceId(entry.id) === referenceId(state.effectName)) {
+					card.append(h('div', { class: 'sub-warn' }, '目标是当前效果自身，引用会形成循环。'));
+				}
+
+				body.append(card);
+			});
+		},
+
 		base(body) {
 			const def = state.def;
+			const validId = isValidId(state.effectName || '');
+			const idRow = row('配置 id', validId ? VALID_ID_HINT : INVALID_ID_HINT,
+			textControl({
+				value: state.effectName,
+				onChange: (value) => setEffectName(value),
+			}), { warn: !validId });
+			const idHint = idRow.el.querySelector('.row-doc');
+			if (idHint) idHint.dataset.idHint = '1';
+			body.append(idRow.el);
+			body.append(row('备注', '只存在本机效果库里，用来区分同一样式的多个效果，不写进定义。', textControl({
+				value: state.effectNote || '',
+				onChange: (value) => {
+					state.effectNote = value;
+					const doc = currentDoc();
+					if (doc) doc.note = value;
+					syncActiveTab();
+				},
+			})).el);
 			body.append(row('时长', '一个周期或整段播放的长度（秒）。循环时按它取模。', numControl({
 				value: def.duration, min: 0.05, max: 3600, step: 0.1,
 				onChange: (v) => { def.duration = v; },
@@ -1259,15 +1994,6 @@
 			body.append(row('时间缩放', '负值反向播放，绝对值改变速率（-8..8）。', numControl({
 				value: def.timeScale, min: -8, max: 8, step: 0.1,
 				onChange: (v) => { def.timeScale = v; },
-			})).el);
-			body.append(row('子特效 id', '本体结束后生成的目标定义 id，留空则不生成。', textControl({
-				value: def.subEffect || '',
-				onChange: (v) => { def.subEffect = v || null; },
-			})).el);
-			body.append(row('子特效触发', 'end 本体结束、impact 客户端粒子碰撞、particle_end 单个粒子消失。', selectControl({
-				value: def.subEffectTrigger,
-				options: [['end', 'end · 本体结束'], ['impact', 'impact · 粒子碰撞'], ['particle_end', 'particle_end · 粒子消失']],
-				onChange: (v) => { def.subEffectTrigger = v; },
 			})).el);
 		},
 
@@ -1350,10 +2076,20 @@
 				defaultPoints: [0, 1, 1, 0],
 				onChange: (v) => { a.sizeByAge = unflatten(v); },
 			})).el);
-			body.append(row('基色', '粒子基色；有渐变时渐变优先。', colorControl({
+			body.append(row('基色', '与贴图相乘；白色等于直接显示贴图本身的颜色。有渐变时渐变优先。', colorControl({
 				value: typeof a.color === 'string' ? a.color : '#FFFFFF',
 				onChange: (v) => { a.color = v; },
 			})).el);
+			body.append(h('div', { style: 'display:flex;gap:6px;margin:-2px 0 6px 102px' }, h('button', {
+				class: 'btn btn-mini',
+				title: '基色设为白色并关掉按年龄渐变，等于直接显示贴图',
+				onclick: () => {
+					a.color = '#FFFFFF';
+					a.colorByAge = null;
+					commit({ structure: true });
+					toast('已改为纹理原色：基色 #FFFFFF，按年龄渐变关闭');
+				},
+			}, '用纹理原色')));
 			body.append(row('颜色预览', '左端 u=0、右端 u=1，只画 RGB。发白多半是渐变起点为白色，或叠加混合过亮。', colorRampControl()).el);
 			body.append(row('亮度抖动', '逐粒子颜色亮度的随机比例（0..1）。', numControl({
 				value: a.colorJitter, min: 0, max: 1, step: 0.01,
@@ -1404,23 +2140,65 @@
 				value: enabled, text: enabled ? '开' : '关',
 				onChange: (v) => {
 					def.trail = v ? {
-						mode: 'time', interval: 0.1, distance: 0.5, lag: 1, cap: 8, spread: 0,
-						drift: 0, sizeScale: 0.8, alphaScale: 0.7, color: null,
+						mode: 'spawn', interval: 0.08, distance: 0.5, lag: 1, cap: 8, spread: 0.4,
+						drift: 0, sizeScale: 0.3, alphaScale: 0.1, color: null,
+						life: 0, speed: 1.2, inherit: 0.2, drag: 0.6, gravity: -0.4,
 					} : null;
 					refreshSections();
 				},
 			})).el);
+			body.append(h('div', { class: 'preset-tags', style: 'margin-top:4px' },
+				h('span', { class: 'sub-note', style: 'margin:0' }, '预设'),
+				Object.keys(Fx.TRAIL_PRESETS).map((name) => h('span', {
+					class: 'preset-tag',
+					title: `展开成「${name}」默认参数：跟随原速度 0.1 的随机扩散粒子`,
+					onclick: () => {
+						const base = Fx.TRAIL_PRESETS[name];
+						def.trail = { ...base, distance: 0.5, lag: 1, drift: 0, color: null };
+						commit({ structure: true });
+						updateOutput();
+					},
+				}, name))));
 			if (!enabled) {
 				body.append(h('div', { class: 'sub-note' }, '轨迹关闭。开启后每个源粒子按回溯方式补若干段历史位置。'));
 				return;
 			}
 			const t = def.trail;
-			body.append(row('回溯方式', 'time 按固定时间间隔取样；distance 按粒子沿路径走过的距离取点。', segmentedControl({
+			body.append(row('回溯方式', 'time 按固定时间间隔取样；distance 按粒子沿路径走过的距离取点；spawn 每隔 interval 抛出一颗独立子粒子，之后按自己的速度、重力与寿命运行。', segmentedControl({
 				value: t.mode,
-				options: [['time', 'time · 时间'], ['distance', 'distance · 距离']],
+				options: [['time', 'time · 时间'], ['distance', 'distance · 距离'], ['spawn', 'spawn · 抛射']],
 				onChange: (v) => { t.mode = v; refreshSections(); },
 			})).el);
-			if (t.mode === 'time') {
+			if (t.mode === 'spawn') {
+				body.append(row('抛射间隔', '每颗源粒子隔多久抛出一颗子粒子（秒，0.01..10）。', numControl({
+					value: t.interval, min: 0.01, max: 10, step: 0.01,
+					onChange: (v) => { t.interval = v; },
+				})).el);
+				body.append(row('子粒子寿命', '抛出的子粒子活多久（秒，0..8）；0 表示 interval × 段数。', numControl({
+					value: t.life || 0, min: 0, max: 8, step: 0.01,
+					onChange: (v) => { t.life = v; },
+				})).el);
+				body.append(row('抛出速度', '子粒子沿随机方向的初速度（块/秒，0..32）；0 表示原地留下。', numControl({
+					value: t.speed, min: 0, max: 32, step: 0.01,
+					onChange: (v) => { t.speed = v; },
+				})).el);
+				body.append(row('速度抖动', '在抛出速度上叠加的随机幅度（±块/秒，0..8）。', numControl({
+					value: t.spread, min: 0, max: 8, step: 0.01,
+					onChange: (v) => { t.spread = v; },
+				})).el);
+				body.append(row('继承速度', '继承源粒子速度的比例（0..1）；0 表示只按抛出速度飞。', numControl({
+					value: t.inherit, min: 0, max: 1, step: 0.01,
+					onChange: (v) => { t.inherit = v; },
+				})).el);
+				body.append(row('阻尼', '子粒子速度每秒衰减系数（0..16）。', numControl({
+					value: t.drag, min: 0, max: 16, step: 0.01,
+					onChange: (v) => { t.drag = v; },
+				})).el);
+				body.append(row('子粒子重力', '子粒子自身的竖直加速度（块/秒²，-32..32），与物理模块的重力无关。', numControl({
+					value: t.gravity, min: -32, max: 32, step: 0.01,
+					onChange: (v) => { t.gravity = v; },
+				})).el);
+			} else if (t.mode === 'time') {
 				body.append(row('间隔', '每段的回溯间隔（秒，0.01..10）。', numControl({
 					value: t.interval, min: 0.01, max: 10, step: 0.01,
 					onChange: (v) => { t.interval = v; },
@@ -1435,23 +2213,31 @@
 					onChange: (v) => { t.lag = v; },
 				})).el);
 			}
-			body.append(row('段数', '每颗源粒子最多几段（不含源粒子，1..32）。', numControl({
+			body.append(row('段数', t.mode === 'spawn'
+				? '每颗源粒子同时最多几颗子粒子（1..32），总量另有渲染预算。'
+				: '每颗源粒子最多几段（不含源粒子，1..32）。', numControl({
 				value: t.cap, min: 1, max: 32, integer: true, step: 1,
 				onChange: (v) => { t.cap = v; },
 			})).el);
-			body.append(row('横向偏移', '第 k 段相对源粒子的横向随机偏移半径（块，取 spread·k/cap）。', numControl({
-				value: t.spread, min: 0, max: 8, step: 0.01,
-				onChange: (v) => { t.spread = v; },
-			})).el);
-			body.append(row('飘散', '轨迹粒子沿随机方向的飘散速度（块/秒）；0 时沿历史路径跟随。', numControl({
-				value: t.drift, min: 0, max: 16, step: 0.01,
-				onChange: (v) => { t.drift = v; },
-			})).el);
-			body.append(row('尺寸倍率', '第 k 段乘 sizeScale^k（0..1）。', numControl({
+			if (t.mode !== 'spawn') {
+				body.append(row('横向偏移', '第 k 段相对源粒子的横向随机偏移半径（块，取 spread·k/cap）。', numControl({
+					value: t.spread, min: 0, max: 8, step: 0.01,
+					onChange: (v) => { t.spread = v; },
+				})).el);
+				body.append(row('飘散', '轨迹粒子沿随机方向的飘散速度（块/秒）。0 时沿历史路径跟随；大于 0 时每个间隔只取一次源位置，之后独立存在。', numControl({
+					value: t.drift, min: 0, max: 16, step: 0.01,
+					onChange: (v) => { t.drift = v; },
+				})).el);
+			}
+			body.append(row(t.mode === 'spawn' ? '末端缩小' : '尺寸倍率', t.mode === 'spawn'
+				? '子粒子从出生到消失，尺寸从 1 线性缩到该值（0..1）。'
+				: '第 k 段乘 sizeScale^k（0..1）。', numControl({
 				value: t.sizeScale, min: 0, max: 1, step: 0.01,
 				onChange: (v) => { t.sizeScale = v; },
 			})).el);
-			body.append(row('透明倍率', '第 k 段乘 alphaScale^k（0..1）。', numControl({
+			body.append(row(t.mode === 'spawn' ? '末端透明' : '透明倍率', t.mode === 'spawn'
+				? '子粒子从出生到消失，不透明度从 1 线性降到该值（0..1）。'
+				: '第 k 段乘 alphaScale^k（0..1）。', numControl({
 				value: t.alphaScale, min: 0, max: 1, step: 0.01,
 				onChange: (v) => { t.alphaScale = v; },
 			})).el);
@@ -1694,8 +2480,51 @@
 	}
 
 	// ───────────────────────── 输出区 ─────────────────────────
+	/** 当前标签的根定义；编辑嵌套定义时 state.def 指向其中一层。 */
+	function activeRoot() {
+		return state.rootDef || state.def;
+	}
+
 	function currentJson() {
-		return Fx.definitionToJson(state.def);
+		return Fx.definitionToJson(activeRoot());
+	}
+
+	function definitionText() {
+		return JSON.stringify(currentJson(), null, 2);
+	}
+
+	/** 进入某条内联子效果，之后所有面板与预览都针对它。 */
+	function enterNested(index) {
+		const entry = state.def.subEffects[index];
+		if (!entry || !entry.effect) return;
+		state.defPath.push({ parent: state.def, index });
+		state.def = entry.effect;
+		state.age = 0;
+		state.playing = true;
+		state.dirty = true;
+		rebuildInspector();
+		updateChrome();
+		ensureBound();
+		frameEffect();
+		renderTabs();
+	}
+
+	/** 退出嵌套定义；[depth] 为要保留的层数。 */
+	function exitNested(depth) {
+		const target = depth || 0;
+		if (state.defPath.length <= target) return;
+		while (state.defPath.length > target) {
+			const frame = state.defPath.pop();
+			state.def = frame.parent;
+		}
+		state.age = 0;
+		state.playing = true;
+		state.dirty = true;
+		rebuildInspector();
+		updateChrome();
+		ensureBound();
+		frameEffect();
+		renderTabs();
 	}
 
 	function highlightJson(text) {
@@ -1712,19 +2541,8 @@
 
 	function updateOutput() {
 		const body = $('#outputBody');
-		const raw = state.outputTab === 'raw';
-		$('#rawPane').hidden = !raw;
-		body.hidden = raw;
-		if (raw) {
-			if (state.rawPainted !== state.rawText) {
-				$('#rawText').value = state.rawText;
-				state.rawPainted = state.rawText;
-			}
-			refreshRawHint();
-			return;
-		}
 		if (state.outputTab === 'json') {
-			body.innerHTML = highlightJson(JSON.stringify(currentJson(), null, 2));
+			body.innerHTML = highlightJson(definitionText());
 			return;
 		}
 		if (state.outputTab === 'command') {
@@ -1734,13 +2552,89 @@
 		body.textContent = diagnosticText();
 	}
 
-	function effectSlug() {
-		return (state.effectName || 'my_effect').replace(/[^a-z0-9_\-]/gi, '_');
+	const VALID_ID_HINT = '保存时保留完整 id。带命名空间或目录的定义可通过数据包加载。';
+	const INVALID_ID_HINT = '请使用小写字母、数字、下划线、点或连字符。有目录时请带命名空间，如 show:stage/rain。';
+
+	function isValidId(value) {
+		if (!/^(?:[a-z0-9_.-]+:)?[a-z0-9_.-]+(?:\/[a-z0-9_.-]+)*$/.test(value || '')) return false;
+		const [namespace, path] = value.split(':');
+		if (path === undefined) return !namespace.includes('/') && namespace !== '.' && namespace !== '..';
+		return namespace !== '.' && namespace !== '..' && path.split('/').every((part) => part !== '.' && part !== '..');
 	}
 
-	/** 命令页只有一行：内联定义，复制即可执行（省略了与解析默认值相同的字段）。 */
+	/** 改配置 id：同步工具栏输入、当前标签与效果库关联。 */
+	function setEffectName(value) {
+		state.effectName = value;
+		const doc = currentDoc();
+		if (doc) {
+			doc.id = value;
+			doc.libraryId = null;
+			doc.dirty = true;
+		}
+		const input = $('#effectName');
+		if (input.value !== value) input.value = value;
+		updateIdHint();
+		syncActiveTab();
+		if (state.outputTab === 'command') updateOutput();
+	}
+
+	function updateIdHint() {
+		const hint = document.querySelector('.section[data-section="base"] .row-doc[data-id-hint]');
+		if (!hint) return;
+		const valid = isValidId(state.effectName || '');
+		hint.textContent = valid ? VALID_ID_HINT : INVALID_ID_HINT;
+		hint.classList.toggle('warn', !valid);
+	}
+
 	function commandText() {
-		return '/astrorticle effect play ' + JSON.stringify(Fx.minimalDefinition(state.def));
+		return '/astrorticle effect play ' + JSON.stringify(Fx.minimalDefinition(activeRoot()));
+	}
+
+	/** 自动检查常见“什么都没显示”的原因，结果进诊断页与反馈快照。 */
+	function selfCheck() {
+		const def = state.def;
+		const issues = [];
+		if (def.timeScale === 0) issues.push('时间缩放是 0，画面不会推进。');
+		if (def.splash && def.appearance.stretch > 0.01) {
+			issues.push('溅射粒子沿用外观的「拉伸」，每颗会被画成几段面片，看起来像凭空多出几颗粒子；把拉伸设成 0 可避免。');
+		}
+		if (def.loop) {
+			const start = def.emission.windowStart || 0;
+			const end = def.emission.windowEnd || def.duration;
+			if (start > 0.01 || end < def.duration - 0.01) {
+				issues.push(`循环定义的发声窗口只覆盖 ${fmtNum(start, 2)}–${fmtNum(end, 2)}s（时长 ${fmtNum(def.duration, 2)}s），每圈末尾会停发一段，看起来像闪断。`);
+			}
+		}
+		const playback = state.playback;
+		if (playback) {
+			const buffer = playback.sample(state.age, false);
+			if (buffer.count === 0) {
+				issues.push('当前帧没有存活粒子：检查发射窗口、粒子寿命、时长与 alpha 曲线。');
+			}
+			let broken = 0;
+			for (let i = 0; i < buffer.count; i++) {
+				if (!Number.isFinite(buffer.x[i]) || !Number.isFinite(buffer.y[i]) || !Number.isFinite(buffer.z[i])) broken++;
+			}
+			if (broken > 0) {
+				issues.push(`${broken} 颗粒子的位置不是有限值（NaN / Infinity）：检查表达式，例如除零、负数开方。`);
+			}
+			if (playback.budgetParticles > 20000) {
+				issues.push(`计入预算的粒子数 ${playback.budgetParticles} 超过全局上限 20000（轨迹不计入），游戏里会被降级抽稀。`);
+			}
+			const trailSpan = playback.sourceMaxParticles * playback.trailCap;
+			if (def.trail && trailSpan > Fx.MAX_TRAIL_PARTICLES) {
+				issues.push(`轨迹段数 ${trailSpan} 超过单特效 ${Fx.MAX_TRAIL_PARTICLES}，多出的段不绘制。`);
+			}
+		}
+		if (SPRITE_ENTRIES.size > 0 && !SPRITE_ENTRIES.get(def.appearance.sprite)) {
+			issues.push(`贴图 ${def.appearance.sprite} 不在清单里，预览用程序化形状，游戏里取不到会退化成空白。`);
+		}
+		for (const entry of def.subEffects || []) {
+			if (entry.effect) continue;
+			if (!entry.id) issues.push('有一条子效果还没选目标。');
+			else if (!libraryTarget(entry.id)) issues.push(`子效果 ${entry.id} 不在本地库，请确认游戏已加载该定义。`);
+		}
+		return issues;
 	}
 
 	function diagnosticText() {
@@ -1750,12 +2644,27 @@
 		lines.push(`粒子数      ${state.def.emission.count}`);
 		if (state.bound && state.playback) {
 			const playback = state.playback;
-			lines.push(`预算上限    ${playback.maxParticles}（源 ${playback.sourceMaxParticles} + 轨迹 ${playback.trailMaxParticles} + 溅射 ${state.bound.splash ? 512 : 0}）`);
+			lines.push(`计入预算    ${playback.budgetParticles}（源 ${playback.sourceMaxParticles} + 溅射 ${state.bound.splash ? 512 : 0}）`);
+			if (playback.trailMaxParticles > 0) {
+				lines.push(`轨迹段数    ${playback.trailMaxParticles}（只影响绘制，不计入粒子预算，全局另有 maxVisibleTrailParticles）`);
+			}
 			lines.push(`包围球      ${fmtNum(state.bound.radius, 2)} 格`);
 			const lifespan = state.def.emission.lifetime * (1 + Math.abs(state.def.emission.lifetimeJitter));
 			lines.push(`回溯周期    ${clamp(Math.ceil(lifespan / state.def.duration), 1, 8)}`);
 		}
 		lines.push(`种子        ${state.seed}`);
+		if (state.def.subEffects.length) {
+			for (const entry of state.def.subEffects) {
+				if (entry.effect) {
+					const style = St.styleById(entry.effect.style);
+					lines.push(`子效果      ${entry.trigger} → 内联 ${entry.effect.style}（${style ? style.title : '未知样式'}）`);
+					continue;
+				}
+				const known = libraryTarget(entry.id);
+				const target = entry.id ? `${entry.id}${known ? '（库中已有）' : '（库中没有）'}` : '未设置';
+				lines.push(`子效果      ${entry.trigger} → ${target}`);
+			}
+		}
 		const command = commandText();
 		lines.push(`内联命令    ${command.length} 字符${command.length > 256 ? '（超过聊天框 256，用命令方块或函数）' : '（可直接粘进聊天框）'}`);
 		if (state.useGround) lines.push(`地面        y = ${state.groundY}（splash 检测面）`);
@@ -1770,28 +2679,73 @@
 		} else {
 			lines.push('参数问题    无');
 		}
+		const issues = selfCheck();
+		lines.push('');
+		if (issues.length) {
+			lines.push('自检：');
+			for (const issue of issues) lines.push('  · ' + issue);
+		} else {
+			lines.push('自检        未发现常见问题');
+		}
 		return lines.join('\n');
 	}
 
-	function refreshRawHint() {
-		const hint = $('#rawHint');
-		let stale = false;
-		try {
-			// 语义比较：默认值与写法差异不算改动
-			const parsed = Fx.definitionToJson(normalizeDef(Fx.parseDefinition($('#rawText').value)));
-			stale = JSON.stringify(parsed) !== JSON.stringify(currentJson());
-		} catch (err) {
-			stale = true;
+	function hasJsonChanges(doc) {
+		return !!doc?.jsonDraft && doc.jsonDraft.text !== doc.jsonDraft.base;
+	}
+
+	function syncJsonEditor() {
+		const draft = currentDoc()?.jsonDraft;
+		const editing = state.outputTab === 'json' && !!draft;
+		document.querySelector('.stage').classList.toggle('raw-open', editing);
+		$('#jsonEditor').hidden = !editing;
+		$('#outputBody').hidden = editing;
+		$('#btnEditJson').hidden = editing;
+		if (editing) $('#jsonText').value = draft.text;
+	}
+
+	function enterJsonEdit() {
+		const doc = currentDoc();
+		if (!doc.jsonDraft) {
+			const base = definitionText();
+			doc.jsonDraft = { base, text: base };
 		}
-		hint.className = stale ? 'stale' : '';
-		hint.textContent = stale
-			? '这份原文与当前状态不同（已从左侧改过参数）；点「重填当前」可换成当前定义。'
-			: '与当前状态一致。改完点「应用」覆盖编辑器状态。';
+		setOutputTab('json');
+		const textarea = $('#jsonText');
+		textarea.focus();
+	}
+
+	function discardJsonDraft() {
+		delete currentDoc().jsonDraft;
+		syncJsonEditor();
+		updateOutput();
+		syncActiveTab();
+	}
+
+	function applyJsonEdit() {
+		const doc = currentDoc();
+		const draft = doc.jsonDraft;
+		if (!draft) return;
+		draft.text = $('#jsonText').value;
+		if (!hasJsonChanges(doc)) { discardJsonDraft(); return; }
+		let def;
+		try {
+			def = normalizeDef(Fx.parseDefinition(draft.text));
+		} catch (err) {
+			toast('JSON 解析失败：' + err.message, true);
+			return;
+		}
+		if (draft.base !== definitionText() && !window.confirm('打开草稿后，表单中的定义已修改。用草稿替换当前定义？')) return;
+		doc.def = def;
+		doc.dirty = true;
+		delete doc.jsonDraft;
+		loadDoc(doc);
+		toast('已应用 JSON');
 	}
 
 	function setOutputTab(tab) {
 		state.outputTab = tab;
-		document.querySelector('.stage').classList.toggle('raw-open', tab === 'raw');
+		syncJsonEditor();
 		for (const button of document.querySelectorAll('#outputTabs button')) {
 			button.classList.toggle('on', button.dataset.tab === tab);
 		}
@@ -1810,45 +2764,16 @@
 	}
 
 	function downloadActive() {
-		const name = effectSlug();
+		const id = state.effectName;
+		if (!isValidId(id)) { toast('请先填写有效的配置 id', true); return; }
+		const name = id.split(/[:/]/).pop();
 		if (state.outputTab === 'command') {
-			downloadFile('play_' + name + '.mcfunction', $('#outputBody').textContent, 'text/plain');
+			downloadFile('play_' + name + '.mcfunction', commandText().slice(1) + '\n', 'text/plain');
 		} else if (state.outputTab === 'diag') {
 			downloadFile(name + '-diag.txt', $('#outputBody').textContent, 'text/plain');
-		} else if (state.outputTab === 'raw') {
-			downloadFile(name + '.json', $('#rawText').value, 'application/json');
 		} else {
-			downloadFile(name + '.json', JSON.stringify(currentJson(), null, 2), 'application/json');
-		}
-	}
-
-	function setRawText(text) {
-		state.rawText = text;
-		if (state.outputTab === 'raw') {
-			$('#rawText').value = text;
-			state.rawPainted = text;
-			refreshRawHint();
-		}
-	}
-
-	function applyRawText() {
-		const text = $('#rawText').value;
-		try {
-			state.def = normalizeDef(Fx.parseDefinition(text));
-			state.age = 0;
-			state.playing = true;
-			state.dirty = true;
-			state.rawText = text;
-			state.rawPainted = text;
-			rebuildInspector();
-			updateChrome();
-			state.dirty = true;
-			ensureBound();
-			frameEffect();
-			refreshRawHint();
-			toast('已应用原始配置');
-		} catch (err) {
-			toast('JSON 解析失败：' + err.message, true);
+			if (hasJsonChanges(currentDoc())) { toast('请先应用或丢弃 JSON 草稿', true); return; }
+			downloadFile(name + '.json', definitionText(), 'application/json');
 		}
 	}
 
@@ -1864,7 +2789,9 @@
 		$('#modal').hidden = false;
 	}
 
-	function closeModal() { $('#modal').hidden = true; }
+	function closeModal() {
+		$('#modal').hidden = true;
+	}
 
 	function showTemplates() {
 		const groups = [
@@ -1878,41 +2805,92 @@
 				class: 'tpl-card',
 				onclick: () => { applyPreset(preset); closeModal(); },
 			}, icon('s-' + preset.icon), h('b', {}, preset.name), h('small', {}, preset.desc),
-				h('em', {}, preset.style)))));
+				h('em', {}, preset.style), presetTagRow(preset)))));
 		}
 		openModal('模板库', nodes, [
-			h('span', { class: 'hint' }, '模板会把样式、参数、外观与轨迹整体替换成该定义。'),
+			h('span', { class: 'hint' }, '模板在新标签页里打开，当前标签不受影响。'),
 			h('button', { class: 'btn', onclick: closeModal }, '关闭'),
 		]);
 	}
 
-	function showImport() {
-		const area = h('textarea', { spellcheck: 'false' });
-		area.value = JSON.stringify(currentJson(), null, 2);
-		openModal('导入定义 JSON', [h('div', { style: 'font-size:12px;color:#74796a;margin-bottom:6px' }, '粘贴一个 effects/*.json 的内容，或编辑器里复制出来的定义。'), area], [
-			h('span', { class: 'hint' }, '导入会整体替换当前定义。'),
-			h('button', { class: 'btn', onclick: closeModal }, '取消'),
-			h('button', {
-				class: 'btn btn-primary',
-				onclick: () => {
-					try {
-						state.def = normalizeDef(Fx.parseDefinition(area.value));
-						state.age = 0;
-						state.playing = true;
-						state.dirty = true;
-						rebuildInspector();
-						updateChrome();
-						state.dirty = true;
-						ensureBound();
-						setRawText(area.value);
-						closeModal();
-						notify('已导入定义');
-					} catch (err) {
-						toast('JSON 解析失败：' + err.message, true);
-					}
-				},
-			}, '载入'),
-		]);
+	function buildReport(description) {
+		const style = styleOf(state.def);
+		const sprite = state.def.appearance.sprite;
+		const entry = SPRITE_ENTRIES.get(sprite);
+		const lines = [
+			'# AstrorbitsParticle 编辑器反馈',
+			`时间        ${new Date().toISOString()}`,
+			`页面        ${location.href}`,
+			'',
+			'## 描述',
+			(description || '').trim() || '（没有填写）',
+			'',
+			'## 当前状态',
+			`样式        ${style.title}（${style.id}）`,
+			`id          ${state.effectName}${state.effectNote ? '（' + state.effectNote + '）' : ''}`,
+			`标签页      ${state.docs.length} 个，当前第 ${state.activeDoc + 1} 个`,
+			`种子        ${state.seed}`,
+			`时间        播放 ${state.playing ? '中' : '暂停'}，age ${state.age.toFixed(2)} / ${state.def.duration}`,
+			`预览        贴图模式 ${state.spriteMode}，原色 ${state.trueColor}，地面 ${state.useGround ? state.groundY : '关'}，网格 ${state.showGrid}`,
+			`相机        yaw ${state.camera.yaw.toFixed(0)} pitch ${state.camera.pitch.toFixed(0)} dist ${state.camera.dist.toFixed(1)}`,
+			`贴图        ${sprite}${entry && entry.files.length ? `（${entry.files[0]}，${entry.source}）` : '（无贴图，用程序化形状）'}`,
+			`清单        ${SPRITE_ENTRIES.size} 个 id，图片 ${imageCache.size} 张`,
+			`效果库      ${state.library.length} 个：${state.library.map((e) => e.id).join(', ') || '空'}`,
+			`参数问题    ${state.problems.length ? state.problems.join('; ') : '无'}`,
+			state.def.subEffects.length
+				? `子效果      ${state.def.subEffects.map((entry) => `${entry.trigger} → ${entry.effect ? '内联 ' + entry.effect.style : entry.id}`).join('；')}`
+				: '子效果      关闭',
+			`自检        ${selfCheck().join('；') || '未发现常见问题'}`,
+			'',
+			'## 环境',
+			`视口        ${window.innerWidth}×${window.innerHeight}，DPR ${window.devicePixelRatio}`,
+			`UA          ${navigator.userAgent}`,
+			'',
+			'## 定义',
+			JSON.stringify(currentJson(), null, 2),
+			'',
+			'## 控制台（最近 40 条）',
+			[...(window.__AP_ERRORS || []).map((text) => 'error ' + text), ...consoleLog].slice(-40).join('\n') || '（空）',
+		];
+		return lines.join('\n');
+	}
+
+	function showFeedback() {
+		const area = h('textarea', { spellcheck: 'false', style: 'height:110px' });
+		area.placeholder = '在哪个页面、做了什么操作、期望看到什么、实际看到什么。\n例如：点「保存」后左侧没有出现条目；切到碰撞触发后目标下拉是空的。';
+		const pre = h('pre', { class: 'report-pre' }, '（快照会随「复制反馈」一起带上）');
+		area.addEventListener('input', () => { pre.textContent = buildReport(area.value); });
+
+		const copyButton = h('button', {
+			class: 'btn btn-primary',
+			onclick: async () => {
+				const text = buildReport(area.value);
+				try {
+					await navigator.clipboard.writeText(text);
+					toast('已复制整份反馈，直接粘给我就行');
+				} catch (err) {
+					const temp = h('textarea', { style: 'position:fixed;left:-9999px' });
+					temp.value = text;
+					document.body.append(temp);
+					temp.select();
+					document.execCommand('copy');
+					temp.remove();
+					toast('已复制整份反馈');
+				}
+			},
+		}, '复制反馈');
+		const downloadButton = h('button', {
+			class: 'btn',
+			onclick: () => downloadFile('astrorbitsparticle-feedback.txt', buildReport(area.value), 'text/plain'),
+		}, '下载 .txt');
+
+		openModal('反馈 / 报告问题', [
+			h('div', { class: 'report-hint' },
+				'填一句你在做什么、看到了什么就行，其余信息会在复制时自动带上：当前定义、预览状态、贴图来源、效果库、最近的控制台输出和环境。'),
+			area,
+			pre,
+		], [h('button', { class: 'btn', onclick: closeModal }, '关闭'), downloadButton, copyButton]);
+		pre.textContent = buildReport('');
 	}
 
 	function showHelp() {
@@ -1936,7 +2914,7 @@
 
 			<h4>视图操作</h4>
 			<ul>
-				<li>左键拖拽旋转，滚轮缩放，Shift 拖拽平移</li>
+				<li>左键拖拽旋转，右键或 Shift 拖拽平移，滚轮以观察中心缩放，双击把观察中心对到光标处的粒子上</li>
 				<li>「地面」开关在 y=0 放一块固体平面，只有打开后 splash 才会检测落点</li>
 				<li>「全亮」关闭时预览不会模拟世界光照，颜色仍按原色显示</li>
 			</ul>
@@ -1993,7 +2971,61 @@
 		state.dirty = true;
 		ensureBound();
 		frameEffect();
-		setRawText(JSON.stringify(currentJson(), null, 2));
+		renderTabs();
+	}
+
+	/** 模板自带的附加配置，显示成卡片上的小标签，点一下跳到对应分区。 */
+	function presetTags(preset) {
+		let def = null;
+		try {
+			def = Fx.parseDefinition(preset.json);
+		} catch (err) {
+			return [];
+		}
+		const tags = [];
+		const links = def.subEffects || [];
+		for (const entry of links.slice(0, 3)) {
+			if (entry.effect) {
+				const style = St.styleById(entry.effect.style);
+				tags.push({ text: `子效果 ${entry.trigger}→内联·${style ? style.title : entry.effect.style}`, section: 'sub' });
+				continue;
+			}
+			const short = String(entry.id).replace(/^astrorbitsparticle:/, '');
+			tags.push({ text: `子效果 ${entry.trigger}→${short}`, section: 'sub', title: entry.id });
+		}
+		if (links.length > 3) tags.push({ text: `子效果 共 ${links.length} 条`, section: 'sub' });
+		if (def.trail) {
+			const mode = def.trail.mode === 'spawn' ? 'spawn·抛射' : def.trail.mode;
+			tags.push({ text: `轨迹 ${mode} ×${def.trail.cap}`, section: 'trail' });
+		}
+		if (def.splash) tags.push({ text: `溅射 ${def.splash.count}`, section: 'splash' });
+		if (def.loop) tags.push({ text: '循环', section: 'base' });
+		return tags;
+	}
+
+	function presetTagRow(preset, isActive) {
+		const tags = presetTags(preset);
+		if (!tags.length) return null;
+		return h('div', { class: 'preset-tags' }, tags.map((tag) => h('span', {
+			class: 'preset-tag' + (isActive ? '' : ''),
+			title: tag.title || `载入该模板并跳到「${tag.section === 'sub' ? '子效果' : tag.section === 'trail' ? '轨迹' : tag.section === 'splash' ? '溅射' : '基础'}」`,
+			onclick: (event) => {
+				event.stopPropagation();
+				applyPreset(preset);
+				openSection(tag.section);
+			},
+		}, tag.text)));
+	}
+
+	/** 展开指定分区并滚动到可见位置。 */
+	function openSection(id) {
+		const section = document.querySelector(`.section[data-section="${id}"]`);
+		if (!section) return;
+		if (!section.classList.contains('open')) {
+			const head = section.querySelector('.section-head');
+			if (head) head.click();
+		}
+		section.scrollIntoView({ block: 'center' });
 	}
 
 	function buildPresetList() {
@@ -2004,7 +3036,7 @@
 				class: 'preset-card',
 				onclick: () => applyPreset(preset),
 				title: preset.desc,
-			}, icon('s-' + preset.icon), h('b', {}, preset.name), h('small', {}, preset.desc)));
+			}, icon('s-' + preset.icon), h('b', {}, preset.name), h('small', {}, preset.desc), presetTagRow(preset)));
 		}
 		$('#presetCount').textContent = Presets.PRESETS.length + ' 个';
 	}
@@ -2070,13 +3102,7 @@
 			});
 		}
 		$('#chkGround').addEventListener('change', (event) => {
-			state.useGround = event.target.checked;
-			// 地面放在原点下方，正好接住大多数样式下落的粒子
-			state.groundY = state.useGround ? autoGroundY() : null;
-			if (state.playback) {
-				state.playback.groundY = state.groundY;
-				state.playback.resetSplash();
-			}
+			enableGround(event.target.checked);
 			updateOutput();
 		});
 
@@ -2093,22 +3119,19 @@
 			btn.addEventListener('click', () => setOutputTab(btn.dataset.tab));
 		}
 		$('#btnDownload').addEventListener('click', downloadActive);
-		$('#btnRawApply').addEventListener('click', applyRawText);
-		$('#btnRawRefill').addEventListener('click', () => {
-			setRawText(JSON.stringify(currentJson(), null, 2));
-			toast('已填入当前定义');
+		$('#btnEditJson').addEventListener('click', enterJsonEdit);
+		$('#btnJsonApply').addEventListener('click', applyJsonEdit);
+		$('#btnJsonRevert').addEventListener('click', discardJsonDraft);
+		$('#jsonText').addEventListener('input', (event) => {
+			currentDoc().jsonDraft.text = event.target.value;
+			syncActiveTab();
 		});
-		$('#rawText').addEventListener('input', refreshRawHint);
 
-		$('#effectName').addEventListener('input', (event) => {
-			state.effectName = event.target.value;
-			if (state.outputTab === 'command') updateOutput();
-		});
+		$('#effectName').addEventListener('input', (event) => setEffectName(event.target.value));
 
 		$('#btnCopy').addEventListener('click', async () => {
 			let text;
-			if (state.outputTab === 'json') text = JSON.stringify(currentJson(), null, 2);
-			else if (state.outputTab === 'raw') text = $('#rawText').value;
+			if (state.outputTab === 'json') text = currentDoc()?.jsonDraft?.text ?? definitionText();
 			else text = $('#outputBody').textContent;
 			const note = state.outputTab === 'command'
 				? (text.length > 256
@@ -2129,49 +3152,69 @@
 			}
 		});
 
-		$('#btnImport').addEventListener('click', showImport);
+		$('#btnSave').addEventListener('click', saveCurrentToLibrary);
+		$('#btnNewEffect').addEventListener('click', newEffect);
+		$('#btnLibraryExport').addEventListener('click', exportLibrary);
+		$('#btnLibraryImport').addEventListener('click', () => $('#libraryFile').click());
+		$('#libraryFile').addEventListener('change', (event) => {
+			const file = event.target.files && event.target.files[0];
+			if (file) importLibraryFile(file);
+			event.target.value = '';
+		});
 		$('#btnTemplates').addEventListener('click', showTemplates);
 		$('#btnHelp').addEventListener('click', showHelp);
+		$('#btnFeedback').addEventListener('click', showFeedback);
 		$('#modalClose').addEventListener('click', closeModal);
 		$('#modal').addEventListener('click', (event) => { if (event.target.id === 'modal') closeModal(); });
 
-		// 画布交互
-		const wrap = canvas.parentElement;
+		// 画布交互：轨道相机
 		let dragging = null;
 		canvas.addEventListener('pointerdown', (event) => {
+			try { canvas.setPointerCapture(event.pointerId); } catch (err) { /* 合成事件没有真实指针 */ }
 			canvas.classList.add('dragging');
-			canvas.setPointerCapture(event.pointerId);
 			dragging = {
-				x: event.clientX, y: event.clientY,
-				yaw: state.camera.yaw, pitch: state.camera.pitch,
-				target: state.camera.target.slice(),
-				pan: event.shiftKey,
+				x: event.clientX,
+				y: event.clientY,
+				mode: event.button === 0 && !event.shiftKey ? 'rotate' : 'pan',
 			};
+			event.preventDefault();
 		});
+
 		canvas.addEventListener('pointermove', (event) => {
 			if (!dragging) return;
 			const dx = event.clientX - dragging.x;
 			const dy = event.clientY - dragging.y;
-			if (dragging.pan) {
-				const cam = cameraBasis();
-				const scale = state.camera.dist * 0.0016;
-				state.camera.target[0] = dragging.target[0] - cam.right[0] * dx * scale + cam.up[0] * dy * scale;
-				state.camera.target[1] = dragging.target[1] - cam.right[1] * dx * scale + cam.up[1] * dy * scale;
-				state.camera.target[2] = dragging.target[2] - cam.right[2] * dx * scale + cam.up[2] * dy * scale;
-			} else {
-				state.camera.yaw = dragging.yaw - dx * 0.35;
-				state.camera.pitch = clamp(dragging.pitch + dy * 0.3, -85, 85);
+			dragging.x = event.clientX;
+			dragging.y = event.clientY;
+			if (dragging.mode === 'rotate') {
+				state.camera.yaw -= dx * 0.35;
+				state.camera.pitch = clamp(state.camera.pitch + dy * 0.3, -88, 88);
 				for (const other of document.querySelectorAll('#camPresets button')) other.classList.remove('on');
+			} else {
+				cameraPan(dx, dy);
 			}
 		});
-		canvas.addEventListener('pointerup', () => { dragging = null; canvas.classList.remove('dragging'); });
+
+		canvas.addEventListener('pointerup', (event) => {
+			dragging = null;
+			canvas.classList.remove('dragging');
+			if (canvas.hasPointerCapture(event.pointerId)) canvas.releasePointerCapture(event.pointerId);
+		});
+		canvas.addEventListener('pointercancel', () => { dragging = null; canvas.classList.remove('dragging'); });
+		canvas.addEventListener('contextmenu', (event) => event.preventDefault());
+		canvas.addEventListener('dblclick', (event) => { event.preventDefault(); focusAt(event); });
 		canvas.addEventListener('wheel', (event) => {
 			event.preventDefault();
-			state.camera.dist = clamp(state.camera.dist * (1 + Math.sign(event.deltaY) * 0.1), 3, 200);
+			zoomAt(event);
 		}, { passive: false });
 
 		// 键盘
 		window.addEventListener('keydown', (event) => {
+			if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 's') {
+				event.preventDefault();
+				saveCurrentToLibrary();
+				return;
+			}
 			const target = event.target;
 			if (target && target.matches && target.matches('input, textarea, select')) return;
 			if (event.key === ' ') {
@@ -2188,15 +3231,24 @@
 			} else if (event.key === 'g' || event.key === 'G') {
 				state.showGrid = !state.showGrid;
 				$('#chkGrid').checked = state.showGrid;
+			} else if ((event.ctrlKey || event.metaKey) && event.altKey && (event.key === 'n' || event.key === 'N')) {
+				event.preventDefault();
+				newEffect();
 			} else if (event.key === 'f' || event.key === 'F') {
 				frameEffect();
+			} else if (event.altKey && /^[1-9]$/.test(event.key)) {
+				event.preventDefault();
+				activateDoc(Number(event.key) - 1);
 			} else if (/^[1-9]$/.test(event.key)) {
 				const style = St.STYLES[Number(event.key) - 1];
 				if (style) selectStyle(style.id);
 			}
 		});
 
-		window.addEventListener('resize', resize);
+		window.addEventListener('resize', () => {
+			resize();
+			for (const renderCurve of curveRenderers) renderCurve();
+		});
 	}
 
 	// ───────────────────────── 启动 ─────────────────────────
@@ -2220,15 +3272,7 @@
 			rebuildPlayback();
 			updateTransport();
 		}
-		if (params.get('ground') === '1') {
-			state.useGround = true;
-			$('#chkGround').checked = true;
-			state.groundY = autoGroundY();
-			if (state.playback) {
-				state.playback.groundY = state.groundY;
-				state.playback.resetSplash();
-			}
-		}
+		if (params.get('ground') === '1') enableGround(true);
 		if (params.get('grid') === '0') {
 			state.showGrid = false;
 			$('#chkGrid').checked = false;
@@ -2250,21 +3294,39 @@
 
 	function start() {
 		loadSpriteManifestFile();
-		state.def = normalizeDef(Fx.parseDefinition(Presets.PRESETS[0].json));
+		const initial = normalizeDef(Fx.parseDefinition(Presets.PRESETS[0].json));
+		Object.assign(state.cameraView, state.camera);
+		state.docs = [{ key: state.docSeq++, def: initial, id: 'my_effect', libraryId: null, dirty: false }];
+		state.activeDoc = 0;
+		state.rootDef = initial;
+		state.def = initial;
 		state.seed = '12345';
 		buildStyleGrid();
 		buildPresetList();
+		loadLibrary();
+		renderLibrary();
 		rebuildInspector();
 		setupEvents();
 		resize();
 		ensureBound();
 		updateChrome();
-		setRawText(JSON.stringify(currentJson(), null, 2));
+		renderTabs();
 		applyUrlParams();
 		requestAnimationFrame((t) => { state.lastFrame = t; requestAnimationFrame(loop); });
 		// 调试入口：控制台里可以直接改状态、取当前缓冲
 		window.__studio = {
 			state,
+			view,
+			gridLines,
+			/** 把世界点投到画布坐标，供自动化测试定位粒子。 */
+			projectPoint(x, y, z) {
+				const cam = cameraBasis();
+				const p = project(cam, x, y, z);
+				return p ? [proj[0], proj[1], proj[2]] : null;
+			},
+			pickAt(screenX, screenY) {
+				return pickUnderCursor({ clientX: screenX, clientY: screenY });
+			},
 			debugRender(count) {
 				const buffer = state.playback ? state.playback.sample(state.age, false) : null;
 				if (!buffer || !state.bound) return null;
