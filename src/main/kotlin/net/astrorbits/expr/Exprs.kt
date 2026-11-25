@@ -1,5 +1,6 @@
 package net.astrorbits.expr
 
+import net.astrorbits.model.SpawnContext
 import net.minecraft.util.Mth
 import net.objecthunter.exp4j.Expression
 import net.objecthunter.exp4j.ExpressionBuilder
@@ -9,40 +10,55 @@ import net.objecthunter.exp4j.function.Function as ExpFunction
 class CompiledExpr(val source: String, private val expression: Expression) {
 	val timeDependent: Boolean = TIME_VARS.containsMatchIn(source)
 
-	fun eval(t: Float, duration: Float, count: Int): Float {
+	/**
+	 * 求值。`vx/vy/vz` 是父粒子速度、`nx/ny/nz` 是接触面法线，`v` 是速度大小；
+	 * 没有父效果时都是 0。
+	 */
+	fun eval(t: Float, duration: Float, count: Int, context: SpawnContext = SpawnContext.NONE): Float {
 		expression.setVariable("t", t.toDouble())
 		expression.setVariable("d", duration.toDouble())
 		expression.setVariable("u", (if (duration > 0f) t / duration else 0f).toDouble())
 		expression.setVariable("n", count.toDouble())
+		expression.setVariable("vx", context.velocity.x)
+		expression.setVariable("vy", context.velocity.y)
+		expression.setVariable("vz", context.velocity.z)
+		expression.setVariable("v", context.velocity.length())
+		expression.setVariable("nx", context.normal.x)
+		expression.setVariable("ny", context.normal.y)
+		expression.setVariable("nz", context.normal.z)
 		return expression.evaluate().toFloat()
 	}
 
-	fun bake(duration: Float, count: Int): BoundNumber {
+	fun bake(duration: Float, count: Int, context: SpawnContext = SpawnContext.NONE): BoundNumber =
+		bake(duration, count, LUT_SAMPLES(duration), context)
+
+	/** 显式采样数烘焙：路径曲线需要的密度比参数高得多。 */
+	fun bake(duration: Float, count: Int, samples: Int, context: SpawnContext = SpawnContext.NONE): BoundNumber {
 		if (!timeDependent) {
-			return BoundNumber.Const(eval(0f, duration, count))
+			return BoundNumber.Const(eval(0f, duration, count, context))
 		}
-		val samples = LUT_SAMPLES(duration)
-		val values = FloatArray(samples)
-		for (i in 0 until samples) {
-			values[i] = eval(duration * i / (samples - 1), duration, count)
+		val n = samples.coerceIn(2, 4096)
+		val values = FloatArray(n)
+		for (i in 0 until n) {
+			values[i] = eval(duration * i / (n - 1), duration, count, context)
 		}
 		return BoundNumber.Lut(values, duration)
 	}
 
 	/** 把表达式预积分成累积表，供角位移、轴向位移这类量使用。 */
-	fun bakeIntegral(duration: Float, count: Int): BoundNumber {
+	fun bakeIntegral(duration: Float, count: Int, context: SpawnContext = SpawnContext.NONE): BoundNumber {
 		if (!timeDependent) {
-			val v = eval(0f, duration, count)
+			val v = eval(0f, duration, count, context)
 			return BoundNumber.Lut(floatArrayOf(0f, v * duration), duration)
 		}
 		val samples = LUT_SAMPLES(duration)
 		val step = duration / (samples - 1)
 		val values = FloatArray(samples)
 		var acc = 0.0
-		var prev = eval(0f, duration, count).toDouble()
+		var prev = eval(0f, duration, count, context).toDouble()
 		for (i in 0 until samples) {
 			val t = duration * i / (samples - 1)
-			val v = eval(t, duration, count).toDouble()
+			val v = eval(t, duration, count, context).toDouble()
 			if (i > 0) acc += (prev + v) * 0.5 * step
 			values[i] = acc.toFloat()
 			prev = v

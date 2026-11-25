@@ -76,9 +76,17 @@ class EffectParticleGroup(engine: ParticleEngine) : ParticleGroup<Particle>(engi
 			.filter { frustum.isVisible(it.cullBox) }
 			.sortedBy { it.origin.distanceToSqr(cameraPos) }
 			.take(net.astrorbits.config.ModConfig.maxVisibleEffects)
-		val planned = visible.sumOf { it.maxParticles }
+		// 轨迹不计入粒子预算，单独按轨迹预算抽稀
+		val planned = visible.sumOf { it.budgetParticles }
 		val budgetStride = if (planned > net.astrorbits.config.ModConfig.maxVisibleParticles) {
 			kotlin.math.ceil(planned.toFloat() / net.astrorbits.config.ModConfig.maxVisibleParticles).toInt().coerceIn(1, MAX_STRIDE)
+		} else {
+			1
+		}
+		val plannedTrail = visible.sumOf { it.maxParticles - it.budgetParticles }
+		val trailAllowance = net.astrorbits.config.ModConfig.maxVisibleTrailParticles
+		val trailStride = if (trailAllowance > 0 && plannedTrail > trailAllowance) {
+			kotlin.math.ceil(plannedTrail.toFloat() / trailAllowance).toInt().coerceIn(1, MAX_STRIDE)
 		} else {
 			1
 		}
@@ -87,6 +95,7 @@ class EffectParticleGroup(engine: ParticleEngine) : ParticleGroup<Particle>(engi
 		var quads = 0
 		// 关闭深度写入后混合结果依赖提交顺序，先画远的特效。
 		for (effect in visible.asReversed()) {
+			effect.trailDrawStride = trailStride
 			val buffer = effect.sample(level.gameTime, partialTick)
 			if (buffer.count == 0) continue
 			val appearance = effect.bound.appearance

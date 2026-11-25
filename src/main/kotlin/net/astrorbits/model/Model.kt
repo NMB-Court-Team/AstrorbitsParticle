@@ -41,7 +41,7 @@ enum class SpriteVariation {
 
 /** 轨迹回溯方式：`TIME` 按固定时间间隔，`DISTANCE` 按每颗粒子沿路径走过的距离。 */
 enum class TrailMode {
-	TIME, DISTANCE;
+	TIME, DISTANCE, SPAWN;
 
 	companion object {
 		fun parse(raw: String): TrailMode =
@@ -74,8 +74,24 @@ data class Trail(
 	val alphaScale: Float = 0.7f,
 	/** 轨迹颜色；null 继承 `appearance.color`，否则覆盖 RGB、alpha 仍按段衰减。 */
 	val color: JsonElement? = null,
+	/** spawn 模式：子粒子寿命（秒），0 表示 interval * cap。 */
+	val life: Float = 0f,
+	/** spawn 模式：向外抛出的速度（块/秒）。 */
+	val speed: Float = 0f,
+	/** spawn 模式：继承源粒子速度的比例（0..1）。 */
+	val inherit: Float = 0f,
+	/** spawn 模式：子粒子阻尼（每秒衰减系数）。 */
+	val drag: Float = 0f,
+	/** spawn 模式：子粒子自身重力（块/秒²），与 `physics.gravity` 无关。 */
+	val gravity: Float = 0f,
+	/** 写成嵌套定义时，每 `interval` 在源粒子位置起一个本地特效，而不是画面片。 */
+	val effect: EffectDefinition? = null,
 	val colorByAge: JsonElement? = null,
 ) {
+	/** spawn 模式下每颗粒子的实际寿命。 */
+	val spawnLife: Float
+		get() = if (life > 0f) life else (interval * cap).coerceAtLeast(0.05f)
+
 	companion object {
 		const val MAX_CAP = 32
 	}
@@ -167,6 +183,33 @@ data class Visibility(
 	val boundsPadding: Float = 1f,
 )
 
+/** 一条子效果链接：触发时机 + 目标定义 id。 */
+/**
+ * 生成子效果时从父效果继承的上下文：粒子速度与接触面法线，两者都是世界坐标。
+ * 没有父效果（例如直接 play 一个定义）时为零向量。
+ */
+data class SpawnContext(
+	val velocity: Vec3 = Vec3.ZERO,
+	val normal: Vec3 = Vec3.ZERO,
+) {
+	companion object {
+		val NONE = SpawnContext()
+	}
+}
+
+/**
+ * 一条子效果链接：引用其它定义（[reference]），或者直接内联一份完整定义（[inline]）。
+ * 内联定义可以继续嵌套，展开深度由 [EffectDefinition.MAX_NESTING] 限制。
+ */
+data class SubEffectLink(
+	val trigger: SubEffectTrigger,
+	val reference: Identifier? = null,
+	val inline: EffectDefinition? = null,
+) {
+	/** 内联定义的样式 id，用于日志与缓存；引用式返回 null。 */
+	val inlineStyle: Identifier? get() = inline?.style
+}
+
 data class EffectDefinition(
 	val style: Identifier,
 	val duration: Float,
@@ -174,8 +217,7 @@ data class EffectDefinition(
 	val orientation: Orientation,
 	val reverse: Boolean,
 	val timeScale: Float,
-	val subEffect: Identifier?,
-	val subEffectTrigger: SubEffectTrigger,
+	val subEffects: List<SubEffectLink>,
 	val emission: Emission,
 	val physics: Physics,
 	val appearance: Appearance,
@@ -187,11 +229,20 @@ data class EffectDefinition(
 ) {
 	fun toJson(): String = source
 
+	/** 指定触发时机的链接，按书写顺序。 */
+	fun subEffectLinks(trigger: SubEffectTrigger): List<SubEffectLink> =
+		subEffects.filter { it.trigger == trigger }
+
 	companion object {
 		const val MAX_COUNT = 8192
 		const val MAX_DURATION = 3600f
+		const val MAX_SUB_EFFECTS = 8
+		/** 内联嵌套的最大层数。 */
+		const val MAX_NESTING = 4
 
-		fun parse(json: String): Result<EffectDefinition> = runCatching {
+		fun parse(json: String): Result<EffectDefinition> = parse(json, 0)
+
+		private fun parse(json: String, depth: Int): Result<EffectDefinition> = runCatching {
 			val root = JsonParser.parseString(json)
 			require(root.isJsonObject) { "definition is not a JSON object" }
 			val obj = root.asJsonObject
@@ -204,15 +255,13 @@ data class EffectDefinition(
 			val orientation = Orientation.parse(obj.string("orientation", "world"))
 			val reverse = obj.bool("reverse", false)
 			val timeScale = obj.float("timeScale", 1f).coerceIn(-8f, 8f)
-			val subEffect = obj.get("subEffect")?.takeIf { it.isJsonPrimitive }?.asString
-				?.takeIf { it.isNotEmpty() }?.let { Identifier.tryParse(it) }
-			val subEffectTrigger = SubEffectTrigger.parse(obj.string("subEffectTrigger", "end"))
+			val subEffects = parseSubEffects(obj, depth)
 
 			val emission = obj.objectOrNull("emission")?.let { parseEmission(it, duration) }
 				?: parseEmission(JsonObject(), duration)
 			val physics = obj.objectOrNull("physics")?.let(::parsePhysics) ?: Physics()
 			val appearance = parseAppearance(obj.objectOrNull("appearance") ?: JsonObject(), rain)
-			val trail = obj.objectOrNull("trail")?.let(::parseTrail)
+			val trail = obj.objectOrNull("trail")?.let { parseTrail(it, depth) }
 			val splash = if (rain && !obj.has("splash")) {
 				Splash(color = JsonPrimitive("#BBD8FF"), count = 1, size = 0.16f, life = 0.32f)
 			} else {
@@ -222,9 +271,42 @@ data class EffectDefinition(
 			val params = obj.objectOrNull("params") ?: JsonObject()
 
 			EffectDefinition(
-				style, duration, loop, orientation, reverse, timeScale, subEffect, subEffectTrigger,
+				style, duration, loop, orientation, reverse, timeScale, subEffects,
 				emission, physics, appearance, trail, splash, visibility, params, json,
 			)
+		}
+
+		/** 读 subEffects 列表；单数的 subEffect/subEffectTrigger 仍按一条处理。 */
+		private fun parseSubEffects(obj: JsonObject, depth: Int): List<SubEffectLink> {
+			val links = ArrayList<SubEffectLink>()
+			obj.getAsJsonArray("subEffects")?.forEach { element ->
+				val entry = element.takeIf { it.isJsonObject }?.asJsonObject ?: return@forEach
+				val trigger = SubEffectTrigger.parse(entry.string("trigger", "end"))
+				// 命名预设：{"preset": "splash"} 展开成内联定义，参数照样能在外层覆盖
+				val presetName = entry.string("preset", "")
+				if (presetName.isNotEmpty()) {
+					if (depth >= MAX_NESTING) return@forEach
+					val preset = SubEffectPresets.get(presetName) ?: return@forEach
+					val presetTrigger = if (entry.has("trigger")) trigger else preset.trigger
+					val parsed = parse(preset.json, depth + 1).getOrElse { return@forEach }
+					links += SubEffectLink(presetTrigger, inline = parsed)
+					return@forEach
+				}
+				val inline = entry.objectOrNull("effect")
+				if (inline != null) {
+					if (depth >= MAX_NESTING) return@forEach
+					val parsed = parse(inline.toString(), depth + 1).getOrElse { return@forEach }
+					links += SubEffectLink(trigger, inline = parsed)
+					return@forEach
+				}
+				val id = Identifier.tryParse(entry.string("id", "")) ?: return@forEach
+				links += SubEffectLink(trigger, reference = id)
+			}
+			obj.get("subEffect")?.takeIf { it.isJsonPrimitive }?.asString
+				?.takeIf { it.isNotEmpty() }
+				?.let { Identifier.tryParse(it) }
+				?.let { links += SubEffectLink(SubEffectTrigger.parse(obj.string("subEffectTrigger", "end")), reference = it) }
+			return links.take(MAX_SUB_EFFECTS)
 		}
 
 		private fun parseEmission(obj: JsonObject, duration: Float): Emission {
@@ -269,8 +351,38 @@ data class EffectDefinition(
 			obj.get(key)?.takeUnless { it.isJsonNull }
 				?: if (rain) JsonParser.parseString("[[0,1],[1,1]]") else null
 
-		private fun parseTrail(obj: JsonObject): Trail? {
+		private fun parseTrail(obj: JsonObject, depth: Int = 0): Trail? {
 			if (!obj.bool("enabled", true)) return null
+			// 嵌套定义形式的轨迹：每 interval 在粒子位置起一个本地特效
+			val nested = obj.objectOrNull("effect")
+			if (nested != null && depth < MAX_NESTING) {
+				val child = parse(nested.toString(), depth + 1).getOrElse { return null }
+				return Trail(
+					mode = TrailMode.SPAWN,
+					interval = obj.float("interval", 0.05f).coerceIn(0.01f, 10f),
+					cap = obj.int("cap", 12).coerceIn(1, Trail.MAX_CAP),
+					effect = child,
+				)
+			}
+			val preset = obj.string("preset", "")
+			if (preset.isNotEmpty()) {
+				val base = TrailPresets.get(preset) ?: return null
+				// 预设只提供默认值，写了字段就以写为准
+				return base.copy(
+					interval = obj.float("interval", base.interval).coerceIn(0.01f, 10f),
+					cap = obj.int("cap", base.cap).coerceIn(1, Trail.MAX_CAP),
+					spread = obj.float("spread", base.spread).coerceIn(0f, 8f),
+					sizeScale = obj.float("sizeScale", base.sizeScale).coerceIn(0f, 1f),
+					alphaScale = obj.float("alphaScale", base.alphaScale).coerceIn(0f, 1f),
+					life = obj.float("life", base.life).coerceIn(0f, 8f),
+					speed = obj.float("speed", base.speed).coerceIn(0f, 32f),
+					inherit = obj.float("inherit", base.inherit).coerceIn(0f, 1f),
+					drag = obj.float("drag", base.drag).coerceIn(0f, 16f),
+					gravity = obj.float("gravity", base.gravity).coerceIn(-32f, 32f),
+					color = obj.get("color") ?: base.color,
+					colorByAge = obj.get("colorByAge") ?: base.colorByAge,
+				)
+			}
 			return Trail(
 				mode = TrailMode.parse(obj.string("mode", "time")),
 				interval = obj.float("interval", 0.1f).coerceIn(0.01f, 10f),
@@ -283,6 +395,11 @@ data class EffectDefinition(
 				alphaScale = obj.float("alphaScale", 0.7f).coerceIn(0f, 1f),
 				color = obj.get("color"),
 				colorByAge = obj.get("colorByAge"),
+				life = obj.float("life", 0f).coerceIn(0f, 8f),
+				speed = obj.float("speed", 0f).coerceIn(0f, 32f),
+				inherit = obj.float("inherit", 0f).coerceIn(0f, 1f),
+				drag = obj.float("drag", 0f).coerceIn(0f, 16f),
+				gravity = obj.float("gravity", 0f).coerceIn(-32f, 32f),
 			)
 		}
 

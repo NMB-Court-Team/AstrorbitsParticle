@@ -11,6 +11,7 @@ import net.astrorbits.math.HashRandom
 import net.astrorbits.model.Appearance
 import net.astrorbits.model.Blend
 import net.astrorbits.model.EffectDefinition
+import net.astrorbits.model.SpawnContext
 import net.astrorbits.model.Emission
 import net.astrorbits.model.EmissionMode
 import net.astrorbits.model.Physics
@@ -94,6 +95,10 @@ class Binder(
 	val duration: Float,
 	val count: Int,
 	val schema: StyleSchema? = null,
+	/** 烘焙跨度：粒子寿命可能长于 duration，路径曲线按这个上界采样。 */
+	val span: Float = duration,
+	/** 父效果传下来的速度与法线，供表达式里的 vx/vy/vz/nx/ny/nz 使用。 */
+	val context: SpawnContext = SpawnContext.NONE,
 ) {
 	val problems = ArrayList<String>()
 
@@ -116,6 +121,33 @@ class Binder(
 		val min = spec.min
 		val max = spec.max
 		return value.coerceIn(min ?: Float.NEGATIVE_INFINITY, max ?: Float.POSITIVE_INFINITY)
+	}
+
+	/**
+	 * 按 [samples] 个采样点烘成 LUT，跨度取 [span]。
+	 * 路径这类曲线对采样密度敏感，不能沿用 `num()` 的 `clamp(d*5,16,256)`。
+	 */
+	fun sampled(name: String, samples: Int): BoundNumber {
+		val fallback = defaultNumber(name)
+		val element = params.get(name) ?: return BoundNumber.Const(fallback)
+		if (!element.isJsonPrimitive) {
+			problems += "$name: expected expression"
+			return BoundNumber.Const(fallback)
+		}
+		val primitive = element.asJsonPrimitive
+		if (primitive.isNumber) return BoundNumber.Const(clamp(name, primitive.asFloat))
+		if (!primitive.isString) return BoundNumber.Const(fallback)
+		val compiled = Exprs.compile(primitive.asString)
+		if (compiled.isFailure) {
+			problems += "$name: ${compiled.exceptionOrNull()?.message}"
+			return BoundNumber.Const(fallback)
+		}
+		val baked = runCatching { compiled.getOrThrow().bake(span, count, samples, context) }
+		if (baked.isFailure) {
+			problems += "$name: ${baked.exceptionOrNull()?.message}"
+			return BoundNumber.Const(fallback)
+		}
+		return baked.getOrThrow()
 	}
 
 	fun num(name: String): BoundNumber = bindNumber(params.get(name), defaultNumber(name), name)
@@ -211,7 +243,7 @@ class Binder(
 			problems += "$path: ${compiled.exceptionOrNull()?.message}"
 			return BoundNumber.Const(default)
 		}
-		return compiled.getOrThrow().bake(duration, count)
+		return compiled.getOrThrow().bake(duration, count, context)
 	}
 
 	private fun parseCurve(element: JsonElement): FloatCurve? {
@@ -320,10 +352,16 @@ object EffectBinder {
 	private val DEFAULT_SIZE = floatArrayOf(0f, 1f, 1f, 0f)
 	private val DEFAULT_ALPHA = floatArrayOf(0f, 1f, 0.7f, 1f, 1f, 0f)
 
-	fun bind(definition: EffectDefinition): Result<BoundEffect> = runCatching {
+	fun bind(definition: EffectDefinition, context: SpawnContext = SpawnContext.NONE): Result<BoundEffect> = runCatching {
 		val style = ParticleStyles.get(definition.style)
 			?: error("unknown style: ${definition.style}")
-		val binder = Binder(definition.params, definition.duration, definition.emission.count, style.schema)
+		val emission = definition.emission
+		val lifespan = emission.lifetime * (1f + kotlin.math.abs(emission.lifetimeJitter))
+		val binder = Binder(
+			definition.params, definition.duration, emission.count, style.schema,
+			span = maxOf(definition.duration, lifespan),
+			context = context,
+		)
 		val styleParams = style.bind(binder)
 		val appearance = bindAppearance(definition.appearance, binder)
 		if (binder.problems.isNotEmpty()) {

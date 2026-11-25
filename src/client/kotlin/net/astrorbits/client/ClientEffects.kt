@@ -5,6 +5,7 @@ import net.astrorbits.math.HashRandom
 import net.astrorbits.math.Streams
 import net.astrorbits.model.EffectDefinition
 import net.astrorbits.model.Orientation
+import net.astrorbits.model.SpawnContext
 import net.astrorbits.model.SpriteVariation
 import net.astrorbits.model.SubEffectTrigger
 import net.astrorbits.model.Trail
@@ -31,12 +32,13 @@ import net.minecraft.world.phys.Vec3
 import kotlin.math.abs
 import kotlin.math.ceil
 import kotlin.math.cos
+import kotlin.math.exp
 import kotlin.math.floor
 import kotlin.math.sin
 import kotlin.math.sqrt
 
+/** 每 tick 最多检查的采样点数量，只是步长基准，不是上报上限。 */
 private const val IMPACT_CHECKS_PER_TICK = 128
-private const val MAX_IMPACT_REPORTS = 8
 private const val MAX_LOOP_LOOKBACK = 8
 
 /** 单特效轨迹粒子硬上限；超出时截断较早的段，避免一帧写出几十万颗粒子。 */
@@ -64,6 +66,10 @@ class ClientEffect(
 
 	val buffer = ParticleBuffer()
 	private val impactBuffer = ParticleBuffer()
+	/** 上一 tick 的采样结果，用来给碰撞点算速度。 */
+	private val impactPrevBuffer = ParticleBuffer()
+	private val impactPrevCycle = ParticleBuffer()
+	private val impactPrevIndex = HashMap<Int, Int>()
 
 	/** 周期采样暂存：渲染与客户端 tick 各一份，避免两个线程写同一组数组。 */
 	private val renderCycle = ParticleBuffer()
@@ -73,8 +79,10 @@ class ClientEffect(
 	private val trailScratch = ParticleBuffer()
 	private val trailCycle = ParticleBuffer()
 
-	private val impactedBlocks = HashSet<Long>()
-	private var impactReports: Int = 0
+
+	private var impactReportTick: Long = Long.MIN_VALUE
+	/** 本 tick 已上报过的方块，避免同一格被多颗粒子重复上报。 */
+	private val impactReportedBlocks = HashSet<Long>()
 	val cullBox: AABB = AABB(origin, origin).inflate(
 		(bound.radius * scale + bound.definition.visibility.boundsPadding).toDouble(),
 	)
@@ -126,6 +134,28 @@ class ClientEffect(
 	private val trailOffset = FloatArray(3)
 	private var trailReserved = false
 
+	// spawn 模式的子粒子：环形缓冲，按发射顺序先进先出，寿命相同因此也按顺序死亡。
+	private var childCapacity = 0
+	private var childCount = 0
+	private var childHead = 0
+	private var childX = FloatArray(0)
+	private var childY = FloatArray(0)
+	private var childZ = FloatArray(0)
+	private var childVX = FloatArray(0)
+	private var childVY = FloatArray(0)
+	private var childVZ = FloatArray(0)
+	private var childAge = FloatArray(0)
+	private var childSize = FloatArray(0)
+	private var childAlpha = FloatArray(0)
+	private var childArgb = IntArray(0)
+	private var childNext = FloatArray(0)
+	private var childSrcX = FloatArray(0)
+	private var childSrcY = FloatArray(0)
+	private var childSrcZ = FloatArray(0)
+	private var childSrcAge = FloatArray(0)
+	private var childOrdinal = IntArray(0)
+	private var childLastAge = Float.NaN
+
 	private val splash = bound.splash
 	private val splashSample = ParticleBuffer()
 	private val splashCycle = ParticleBuffer()
@@ -140,7 +170,8 @@ class ClientEffect(
 	private var splashCursor = 0
 	private var splashSerial = 0
 	private val splashInside = BooleanArray(if (splash != null) bound.count else 0)
-	private val splashHidden = BooleanArray(if (splash != null) bound.count else 0)
+	/** 落地后隐藏到哪个年龄：一颗雨滴只溅一次，等它死亡再生才重新计数。 */
+	private val splashHiddenUntil = FloatArray(if (splash != null) bound.count else 0) { -1f }
 	private var splashKeep = BooleanArray(0)
 
 	private var stopped = false
@@ -153,10 +184,11 @@ class ClientEffect(
 
 	/** 停止发射后最多还要等多久：取粒子寿命上界、轨迹跨度与溅射寿命。 */
 	private val stopTail: Float = run {
-		val trailSpan = if (trail != null && trail.mode == TrailMode.TIME) {
-			trailCap * trail.interval
-		} else {
-			0f
+		val trailSpan = when {
+			trail == null -> 0f
+			trail.mode == TrailMode.TIME -> trailCap * trail.interval
+			trail.mode == TrailMode.SPAWN -> trail.spawnLife
+			else -> 0f
 		}
 		val splashSpan = splash?.life ?: 0f
 		(bound.emission.lifetime * (1f + abs(bound.emission.lifetimeJitter)))
@@ -178,9 +210,18 @@ class ClientEffect(
 		}
 	}
 
-	/** 单帧最多产出的粒子数（含轨迹），缓冲区容量与客户端渲染预算都按它估算。 */
+	/** 单帧最多产出的粒子数（含轨迹），缓冲区按它预分配。 */
 	val maxParticles: Int = sourceMaxParticles + trailMaxParticles +
 		if (splash != null) MAX_SPLASH_PARTICLES else 0
+
+	/**
+	 * 计入全局粒子预算的数量：轨迹是源粒子的绘制延伸，单独走 [ModConfig.maxVisibleTrailParticles]，
+	 * 不开轨迹时与原值一致，开了也不会挤掉别的特效。
+	 */
+	val budgetParticles: Int = sourceMaxParticles + if (splash != null) MAX_SPLASH_PARTICLES else 0
+
+	/** 轨迹段的抽稀步长，由渲染层按轨迹预算逐帧设置。 */
+	var trailDrawStride: Int = 1
 
 	/** `orientation=view` 且触发时带方向时才旋转，避免世界朝向的特效多算一遍。 */
 	private val rotates: Boolean = bound.definition.orientation == Orientation.VIEW &&
@@ -196,22 +237,54 @@ class ClientEffect(
 	 * 与渲染线程共用 [buffer] 会并发写同一组数组，因此单独分配 [impactBuffer]。
 	 */
 	fun collectImpacts(level: ClientLevel): FloatArray {
-		if (impactReports >= MAX_IMPACT_REPORTS) return EMPTY_POINTS
-		sampleInto(impactBuffer, impactCycle, ageAt(level.gameTime, 0f), false)
+		val now = level.gameTime.toLong()
+		if (now != impactReportTick) {
+			impactReportTick = now
+			impactReportedBlocks.clear()
+		}
+		val age = ageAt(level.gameTime, 0f)
+		sampleInto(impactBuffer, impactCycle, age, false)
 		if (impactBuffer.count == 0) return EMPTY_POINTS
-		val points = ArrayList<Float>(MAX_IMPACT_REPORTS * 3)
+		// 前一 tick 的位置：用来算粒子速度，以及推断撞到的是哪个面
+		sampleInto(impactPrevBuffer, impactPrevCycle, (age - 0.05f).coerceAtLeast(0f), false)
+		impactPrevIndex.clear()
+		var p = 0
+		while (p < impactPrevBuffer.count) {
+			impactPrevIndex[impactPrevBuffer.ids[p]] = p
+			p++
+		}
+		val points = ArrayList<Float>(IMPACT_CHECKS_PER_TICK * EffectImpactPayload.POINT_FLOATS)
 		val step = (impactBuffer.count / IMPACT_CHECKS_PER_TICK).coerceAtLeast(1)
 		var i = 0
-		while (i < impactBuffer.count && impactReports < MAX_IMPACT_REPORTS) {
+		while (i < impactBuffer.count) {
 			val pos = BlockPos.containing(
 				impactBuffer.x[i].toDouble(), impactBuffer.y[i].toDouble(), impactBuffer.z[i].toDouble(),
 			)
-			if (level.isLoaded(pos) && level.getBlockState(pos).isSolid) {
-				if (impactedBlocks.add(pos.asLong())) {
-					points += impactBuffer.x[i]
-					points += impactBuffer.y[i]
-					points += impactBuffer.z[i]
-					impactReports++
+			if (level.isLoaded(pos) && level.getBlockState(pos).isSolid && impactReportedBlocks.add(pos.asLong())) {
+				points += impactBuffer.x[i]
+				points += impactBuffer.y[i]
+				points += impactBuffer.z[i]
+				val prev = impactPrevIndex[impactBuffer.ids[i]]
+				var vx = 0f
+				var vy = 0f
+				var vz = 0f
+				if (prev != null && prev < impactPrevBuffer.count) {
+					vx = (impactBuffer.x[i] - impactPrevBuffer.x[prev]) / 0.05f
+					vy = (impactBuffer.y[i] - impactPrevBuffer.y[prev]) / 0.05f
+					vz = (impactBuffer.z[i] - impactPrevBuffer.z[prev]) / 0.05f
+				}
+				points += vx
+				points += vy
+				points += vz
+				// 法线取速度反方向的主轴：下落撞地得到 (0,1,0)，撞墙得到水平面法线
+				val ax = abs(vx)
+				val ay = abs(vy)
+				val az = abs(vz)
+				when {
+					ax < 1e-4f && ay < 1e-4f && az < 1e-4f -> { points += 0f; points += 1f; points += 0f }
+					ay >= ax && ay >= az -> { points += 0f; points += (if (vy < 0f) 1f else -1f); points += 0f }
+					ax >= az -> { points += (if (vx < 0f) 1f else -1f); points += 0f; points += 0f }
+					else -> { points += 0f; points += 0f; points += (if (vz < 0f) 1f else -1f) }
 				}
 			}
 			i += step
@@ -264,7 +337,8 @@ class ClientEffect(
 	fun tickSplash(level: ClientLevel) {
 		if (splash == null || stopped) return
 		val gameTime = level.gameTime
-		sampleRawInto(splashSample, splashCycle, ageAt(gameTime, 0f))
+		val age = ageAt(gameTime, 0f)
+		sampleRawInto(splashSample, splashCycle, age)
 		val scaleFactor = if (abs(scale) > 1e-4f) scale else 1f
 		var i = 0
 		while (i < splashSample.count) {
@@ -280,16 +354,15 @@ class ClientEffect(
 			val slot = if (id in 0 until bound.count) id else 0
 			if (!level.getBlockState(pos).isSolid) {
 				splashInside[slot] = false
-				splashHidden[slot] = false
 				i++
 				continue
 			}
-			if (splashInside[slot]) {
+			if (splashInside[slot] || age < splashHiddenUntil[slot]) {
 				i++
 				continue
 			}
 			splashInside[slot] = true
-			splashHidden[slot] = true
+			splashHiddenUntil[slot] = age + maxSplashLifetime
 			var top = pos
 			var guard = 0
 			while (guard < 4) {
@@ -305,6 +378,10 @@ class ClientEffect(
 			i++
 		}
 	}
+
+	/** 单颗源粒子的寿命上界，用于决定落地后隐藏多久。 */
+	private val maxSplashLifetime: Float =
+		bound.emission.lifetime * (1f + abs(bound.emission.lifetimeJitter))
 
 	private fun spawnSplash(
 		worldX: Double,
@@ -367,6 +444,11 @@ class ClientEffect(
 		}
 	}
 
+	/** 供轨迹子效果取源粒子位置：只采样源粒子，不含轨迹面片与溅射；写到调用方给的缓冲。 */
+	fun sampleSourceInto(out: ParticleBuffer, cycle: ParticleBuffer, age: Float) {
+		sampleRawInto(out, cycle, age)
+	}
+
 	fun sample(gameTime: Long, partialTick: Float): ParticleBuffer {
 		reserveTrailBuffers()
 		sampleInto(buffer, renderCycle, ageAt(gameTime, partialTick), true)
@@ -375,13 +457,14 @@ class ClientEffect(
 	}
 
 	/** 已碰撞的雨滴源粒子不再绘制；轨迹仍按历史事件生成到自然到期。 */
-	private fun hideCollided(out: ParticleBuffer) {
-		if (splashHidden.isEmpty()) return
+	private fun hideCollided(out: ParticleBuffer, age: Float) {
+		if (splashHiddenUntil.isEmpty()) return
 		if (splashKeep.size < out.count) splashKeep = BooleanArray(maxOf(out.count, splashKeep.size * 2))
 		var i = 0
 		while (i < out.count) {
 			val id = out.ids[i]
-			splashKeep[i] = !(id >= 0 && id < splashHidden.size && splashHidden[id])
+			val hidden = id >= 0 && id < splashHiddenUntil.size && age < splashHiddenUntil[id]
+			splashKeep[i] = !hidden
 			i++
 		}
 		out.retain(splashKeep)
@@ -394,7 +477,7 @@ class ClientEffect(
 			sampleRawInto(out, cycle, age)
 		}
 		// 只在这一步过滤源粒子；轨迹随后生成，不继承碰撞隐藏状态。
-		hideCollided(out)
+		hideCollided(out, age)
 		if (withTrail) appendTrails(out, age)
 		if (rotates) rotate(out)
 	}
@@ -491,6 +574,7 @@ class ClientEffect(
 			trailScratch.reserve(sourceMaxParticles)
 			trailCycle.reserve(sourcePerCycle)
 		}
+		if (trail?.mode == TrailMode.SPAWN) reserveChildBuffers()
 		if (splash != null) {
 			splashSample.reserve(sourceMaxParticles)
 			splashCycle.reserve(sourcePerCycle)
@@ -509,6 +593,10 @@ class ClientEffect(
 		// 轨迹预算按单帧源粒子上限计算，不随当前存活数下降而截断或抽稀。
 		val baseCount = sourceMaxParticles
 		// 源粒子 + 每颗最多 trailCap 段；单特效轨迹总量另有硬上限。
+		if (trail.mode == TrailMode.SPAWN) {
+			appendSpawnTrails(out, age)
+			return
+		}
 		val limit = baseCount + minOf(baseCount * trailCap, MAX_TRAIL_PARTICLES)
 		if (trail.mode == TrailMode.DISTANCE) {
 			appendDistanceTrails(out, age, sourceCount, limit)
@@ -518,6 +606,157 @@ class ClientEffect(
 	}
 
 	/** 时间模式：按 age - k*interval 逐段采样，位置取自历史时刻。 */
+	private fun reserveChildBuffers() {
+		if (childCapacity > 0) return
+		val capacity = minOf(sourceMaxParticles.toLong() * trailCap, MAX_TRAIL_PARTICLES.toLong()).toInt()
+			.coerceAtLeast(1)
+		childCapacity = capacity
+		childX = FloatArray(capacity)
+		childY = FloatArray(capacity)
+		childZ = FloatArray(capacity)
+		childVX = FloatArray(capacity)
+		childVY = FloatArray(capacity)
+		childVZ = FloatArray(capacity)
+		childAge = FloatArray(capacity)
+		childSize = FloatArray(capacity)
+		childAlpha = FloatArray(capacity)
+		childArgb = IntArray(capacity)
+		childNext = FloatArray(sourceMaxParticles.coerceAtLeast(1)) { Float.NaN }
+		childSrcX = FloatArray(childNext.size)
+		childSrcY = FloatArray(childNext.size)
+		childSrcZ = FloatArray(childNext.size)
+		childSrcAge = FloatArray(childNext.size) { Float.NaN }
+		childOrdinal = IntArray(childNext.size)
+	}
+
+	/**
+	 * spawn 模式：源粒子每过 `interval` 向外抛一颗子粒子，子粒子有自己的速度、重力与寿命，
+	 * 之后不再跟随源粒子。按帧推进，不做历史重采样。
+	 */
+	private fun appendSpawnTrails(out: ParticleBuffer, age: Float) {
+		val trail = trail ?: return
+		if (childCapacity == 0) reserveChildBuffers()
+		val life = trail.spawnLife
+		val interval = trail.interval.coerceAtLeast(0.01f)
+		val rewound = childLastAge.isNaN() || age + 1e-4f < childLastAge
+		if (rewound) {
+			childCount = 0
+			childHead = 0
+			childNext.fill(Float.NaN)
+			childSrcAge.fill(Float.NaN)
+		}
+		val dt = if (rewound) 0f else (age - childLastAge).coerceIn(0f, 0.25f)
+		childLastAge = age
+
+		// 1) 发射：每颗源粒子按间隔补齐，单帧最多补几颗，避免卡顿后一次爆量。
+		val sourceCount = minOf(out.count, childNext.size)
+		var slot = 0
+		while (slot < sourceCount) {
+			val sx = out.x[slot]
+			val sy = out.y[slot]
+			val sz = out.z[slot]
+			val prevAge = childSrcAge[slot]
+			var vx = 0f
+			var vy = 0f
+			var vz = 0f
+			if (!prevAge.isNaN() && dt > 1e-5f) {
+				val inv = 1f / dt
+				vx = (sx - childSrcX[slot]) * inv
+				vy = (sy - childSrcY[slot]) * inv
+				vz = (sz - childSrcZ[slot]) * inv
+			}
+			childSrcX[slot] = sx
+			childSrcY[slot] = sy
+			childSrcZ[slot] = sz
+			childSrcAge[slot] = age
+			var next = childNext[slot]
+			if (next.isNaN()) {
+				next = age
+			}
+			var guard = 0
+			while (next <= age && guard < 4) {
+				spawnChild(trail, slot, sx, sy, sz, vx, vy, vz, out.argb[slot], out.size[slot], out.alpha[slot])
+				next += interval
+				guard++
+			}
+			childNext[slot] = if (next <= age) age + interval else next
+			slot++
+		}
+
+		// 2) 推进：先积分，再从队头弹出到期（同寿命同顺序，队头最先到期）
+		val g = trail.gravity
+		val damp = if (trail.drag > 0f) exp(-trail.drag * dt) else 1f
+		var walk = 0
+		while (walk < childCount) {
+			val index = (childHead + walk) % childCapacity
+			childAge[index] += dt
+			childVX[index] = (childVX[index]) * damp
+			childVY[index] = (childVY[index] + g * dt) * damp
+			childVZ[index] = (childVZ[index]) * damp
+			childX[index] += childVX[index] * dt
+			childY[index] += childVY[index] * dt
+			childZ[index] += childVZ[index] * dt
+			walk++
+		}
+		while (childCount > 0 && childAge[childHead % childCapacity] >= life) {
+			childHead++
+			childCount--
+		}
+
+		// 3) 追加到输出缓冲
+		var i = 0
+		val limit = sourceMaxParticles + minOf(sourceMaxParticles * trailCap, MAX_TRAIL_PARTICLES)
+		while (i < childCount && out.count < limit) {
+			val index = (childHead + i) % childCapacity
+			val u = (childAge[index] / life).coerceIn(0f, 1f)
+			val size = childSize[index] * (1f + (trail.sizeScale - 1f) * u)
+			val alpha = childAlpha[index] * (1f + (trail.alphaScale - 1f) * u)
+			if (alpha > 0.004f) {
+				out.push(
+					childX[index], childY[index], childZ[index],
+					size, alpha,
+					colorWithAlpha(trailColorOr(childArgb[index], u), alpha),
+					-1,
+				)
+			}
+			i++
+		}
+	}
+
+	private fun spawnChild(
+		trail: Trail,
+		slot: Int,
+		x: Float, y: Float, z: Float,
+		vx: Float, vy: Float, vz: Float,
+		argb: Int, size: Float, alpha: Float,
+	) {
+		if (childCapacity == 0) return
+		if (childCount >= childCapacity) {
+			childHead++
+			childCount--
+		}
+		val index = (childHead + childCount) % childCapacity
+		val ordinal = childOrdinal[slot]++
+		val key = slot * 4096 + ordinal
+		val dx = HashRandom.signed(seed, Streams.DIR, key, 0)
+		val dy = HashRandom.signed(seed, Streams.DIR, key, 1)
+		val dz = HashRandom.signed(seed, Streams.DIR, key, 2)
+		val length = sqrt(dx * dx + dy * dy + dz * dz).coerceAtLeast(1e-4f)
+		val jitter = HashRandom.signed(seed, Streams.SPEED, key, 0)
+		val speed = (trail.speed + trail.spread * jitter).coerceAtLeast(0f) / length
+		childX[index] = x
+		childY[index] = y
+		childZ[index] = z
+		childVX[index] = dx * speed + vx * trail.inherit
+		childVY[index] = dy * speed + vy * trail.inherit
+		childVZ[index] = dz * speed + vz * trail.inherit
+		childAge[index] = 0f
+		childSize[index] = size
+		childAlpha[index] = alpha
+		childArgb[index] = argb
+		childCount++
+	}
+
 	private fun appendTimeTrails(
 		out: ParticleBuffer,
 		age: Float,
@@ -532,7 +771,12 @@ class ClientEffect(
 		}
 		if (trail.spread > 0f) indexSource(out, sourceCount)
 		var segment = 1
+		val segmentStride = trailDrawStride.coerceAtLeast(1)
 		while (segment <= trailCap) {
+			if (segmentStride > 1 && segment % segmentStride != 0) {
+				segment++
+				continue
+			}
 			val pastAge = age - segment * trail.interval
 			// 非循环特效没有负年龄的历史；循环特效用周期回溯，允许 pastAge < 0。
 			if (!bound.definition.loop && pastAge <= 0f) break
@@ -571,7 +815,14 @@ class ClientEffect(
 		}
 		val oldest = (rawLatest - trailCap + 1L).coerceAtLeast(0L)
 		var eventId = latest
+		var visited = 0L
+		val eventStride = trailDrawStride.coerceAtLeast(1)
 		while (eventId >= oldest && out.count < limit) {
+			visited++
+			if (eventStride > 1 && visited % eventStride != 0L) {
+				eventId--
+				continue
+			}
 			val eventAge = age - eventId * step
 			val segment = ((eventAge / step).toInt() + 1).coerceIn(1, trailCap)
 			sampleRawInto(trailScratch, trailCycle, eventId * step)
@@ -713,7 +964,8 @@ class ClientEffect(
 							val py = trailPrevY[s] + dy * u
 							val pz = trailPrevZ[s] + dz * u
 							val alpha = trailScratch.alpha[i] * trailAlphaMul[segment + 1]
-							if (alpha > 0.004f) {
+							val drawSegment = trailDrawStride <= 1 || (segment + 1) % trailDrawStride == 0
+							if (alpha > 0.004f && drawSegment) {
 								var ox = 0f
 								var oy = 0f
 								var oz = 0f
@@ -922,11 +1174,19 @@ class ClientEffect(
 
 object ClientEffects {
 	private const val DEFINITION_CACHE_LIMIT = 64
+	/** 本地生成的子特效上限（不经过服务端）。 */
+	private const val MAX_LOCAL_EFFECTS = 64
 
 	private val definitions = LinkedHashMap<Int, EffectDefinition>()
 	private val boundCache = HashMap<Int, BoundEffect>()
 	private val active = LinkedHashMap<Long, ClientEffect>()
 	private var versionMatches: Boolean? = null
+	/** 本地特效用的负数 id，与服务端下发的正数 id 错开。 */
+	private var nextLocalId: Long = -1L
+	/** 本地特效的父特效 id；父特效消失时一起清掉。 */
+	private val localParents = HashMap<Long, Long>()
+	/** 每颗源粒子下一次可以抛轨迹特效的年龄。 */
+	private val trailNextEmit = HashMap<Long, FloatArray>()
 
 	fun handshake(payload: EffectHandshakePayload) {
 		val protocolMatches = payload.protocolVersion == PROTOCOL_VERSION
@@ -962,8 +1222,9 @@ object ClientEffects {
 			return
 		}
 		val definition = resolveDefinition(payload) ?: return
+		val context = SpawnContext(velocity = payload.velocity, normal = payload.normal)
 		val bound = boundCache.getOrPut(payload.definitionHash) {
-			val raw = EffectBinder.bind(definition).getOrElse {
+			val raw = EffectBinder.bind(definition, context).getOrElse {
 				AstrorbitsParticle.logger.warn(
 					"[effect] client rejected definition {}: {}", definition.style, it.message,
 				)
@@ -984,6 +1245,8 @@ object ClientEffects {
 			viewPitch = payload.viewPitch,
 		)
 		active[payload.effectId] = effect
+		// 中途加入：父特效已经在播，内联的循环型子效果补一份，至少让新玩家看到“正在发生”
+		if (payload.elapsedTicks > 0) backfillLocalChildren(effect)
 		AstrorbitsParticle.logger.info(
 			"[effect] client start id={} style={} particles={} budget={} trail={}",
 			payload.effectId, definition.style, bound.count, effect.maxParticles,
@@ -1018,6 +1281,149 @@ object ClientEffects {
 		active.clear()
 		boundCache.clear()
 		definitions.clear()
+		localParents.clear()
+		trailNextEmit.clear()
+	}
+
+	/**
+	 * 客户端本地起一个特效，不经过服务端。内联子效果、轨迹这类“父定义里就写着”的效应用它，
+	 * 省掉一次上报-广播的往返。数量受 [MAX_LOCAL_EFFECTS] 限制。
+	 */
+	fun playLocal(
+		definition: EffectDefinition,
+		origin: Vec3,
+		seed: Long,
+		scale: Float,
+		context: SpawnContext,
+		parentId: Long?,
+	): Long? {
+		if (localParents.size >= MAX_LOCAL_EFFECTS) return null
+		val hash = definition.source.hashCode() * 31 + context.velocity.hashCode() * 31 + context.normal.hashCode()
+		val bound = boundCache.getOrPut(hash) {
+			val raw = EffectBinder.bind(definition, context).getOrElse {
+				AstrorbitsParticle.logger.warn(
+					"[effect] local bind failed for {}: {}", definition.style, it.message,
+				)
+				return null
+			}
+			adjustLifetime(raw)
+		}
+		val id = nextLocalId--
+		val effect = ClientEffect(
+			id = id,
+			bound = bound,
+			seed = seed,
+			origin = origin,
+			scale = scale,
+			baseAge = 0f,
+			startGameTime = Minecraft.getInstance().level?.gameTime ?: 0L,
+			viewYaw = 0f,
+			viewPitch = 0f,
+		)
+		active[id] = effect
+		if (parentId != null) localParents[id] = parentId
+		AstrorbitsParticle.logger.debug(
+			"[effect] local start id={} style={} parent={}", id, definition.style, parentId,
+		)
+		return id
+	}
+
+	/**
+	 * 轨迹写成嵌套定义时：每 `interval` 在源粒子当前位置起一个本地特效。
+	 * 数量只受全局粒子预算约束，不额外限次。
+	 */
+	private fun tickTrailEffects(level: ClientLevel) {
+		for (effect in active.values) {
+			val trail = effect.bound.trail ?: continue
+			val child = trail.effect ?: continue
+			val age = effect.ageAt(level.gameTime, 0f)
+			effect.sampleSourceInto(trailPositions, trailPositionsCycle, age)
+			if (trailPositions.count == 0) continue
+			val positions = trailPositions
+			effect.sampleSourceInto(trailPrevious, trailPreviousCycle, (age - 0.05f).coerceAtLeast(0f))
+			val previous = trailPrevious
+			val next = trailNextEmit.getOrPut(effect.id) {
+				FloatArray(effect.bound.count) { Float.NEGATIVE_INFINITY }
+			}
+			var p = 0
+			while (p < previous.count) {
+				previousIndex[previous.ids[p]] = p
+				p++
+			}
+			for (i in 0 until positions.count) {
+				val id = positions.ids[i]
+				if (id < 0 || id >= next.size) continue
+				if (age - next[id] < trail.interval) continue
+				next[id] = age
+				val world = Vec3(
+					effect.origin.x + (positions.x[i] - effect.origin.x) * effect.scale,
+					effect.origin.y + (positions.y[i] - effect.origin.y) * effect.scale,
+					effect.origin.z + (positions.z[i] - effect.origin.z) * effect.scale,
+				)
+				val prevIndex = previousIndex[id] ?: -1
+				val velocity = if (prevIndex in 0 until previous.count) {
+					Vec3(
+						(positions.x[i] - previous.x[prevIndex]) / 0.05,
+						(positions.y[i] - previous.y[prevIndex]) / 0.05,
+						(positions.z[i] - previous.z[prevIndex]) / 0.05,
+					)
+				} else {
+					Vec3.ZERO
+				}
+				playLocal(child, world, effect.seed xor i.toLong(), effect.scale, SpawnContext(velocity), effect.id)
+			}
+			previousIndex.clear()
+		}
+	}
+
+	private val previousIndex = HashMap<Int, Int>()
+	private val trailPositions = ParticleBuffer()
+	private val trailPositionsCycle = ParticleBuffer()
+	private val trailPrevious = ParticleBuffer()
+	private val trailPreviousCycle = ParticleBuffer()
+
+	/** 中途加入时补播：为循环型（非 end）的内联子效果各起一份，位置取父特效原点。 */
+	private fun backfillLocalChildren(parent: ClientEffect) {
+		val definition = parent.bound.definition
+		for (link in definition.subEffects) {
+			if (link.trigger == SubEffectTrigger.END) continue
+			val child = link.inline ?: continue
+			playLocal(child, parent.origin, parent.seed, parent.scale, SpawnContext.NONE, parent.id)
+		}
+	}
+
+	/** 碰撞点上把内联的 `impact` 子效果本地起一份，带上速度与法线。 */
+	private fun spawnLocalImpactChildren(parent: ClientEffect, points: FloatArray) {
+		val definition = parent.bound.definition
+		val links = definition.subEffectLinks(SubEffectTrigger.IMPACT).mapNotNull { it.inline }
+		if (links.isEmpty()) return
+		val stride = EffectImpactPayload.POINT_FLOATS
+		var i = 0
+		while (i + stride - 1 < points.size) {
+			val origin = Vec3(points[i].toDouble(), points[i + 1].toDouble(), points[i + 2].toDouble())
+			val velocity = Vec3(points[i + 3].toDouble(), points[i + 4].toDouble(), points[i + 5].toDouble())
+			val normal = Vec3(points[i + 6].toDouble(), points[i + 7].toDouble(), points[i + 8].toDouble())
+			for (child in links) {
+				playLocal(child, origin, parent.seed, parent.scale, SpawnContext(velocity, normal), parent.id)
+			}
+			i += stride
+		}
+	}
+
+	/** 父特效自然结束：把内联的 `end` 子效果本地起一份，不再回服务端。 */
+	private fun spawnLocalEndChildren(parent: ClientEffect) {
+		val definition = parent.bound.definition
+		for (link in definition.subEffectLinks(SubEffectTrigger.END)) {
+			val child = link.inline ?: continue
+			playLocal(
+				definition = child,
+				origin = parent.origin,
+				seed = parent.seed xor (child.source.hashCode().toLong() shl 17),
+				scale = parent.scale,
+				context = SpawnContext.NONE,
+				parentId = parent.id,
+			)
+		}
 	}
 
 	fun attach(effectId: Long) {
@@ -1032,14 +1438,27 @@ object ClientEffects {
 
 	fun tick() {
 		val level = Minecraft.getInstance().level ?: return
-		active.values.removeIf { it.expired(level.gameTime) }
+		val finished = ArrayList<ClientEffect>()
+		active.values.removeIf { if (it.expired(level.gameTime)) { finished += it; true } else false }
+		if (localParents.isNotEmpty()) {
+			val orphans = localParents.filterValues { it !in active }.keys.toList()
+			for (child in orphans) {
+				active.remove(child)
+				localParents.remove(child)
+			}
+		}
+		if (trailNextEmit.isNotEmpty()) trailNextEmit.keys.removeIf { it !in active }
+		for (effect in finished) spawnLocalEndChildren(effect)
+		tickTrailEffects(level)
 		for (effect in active.values) {
 			effect.tickSplash(level)
 			val definition = effect.bound.definition
-			if (definition.subEffect == null || definition.subEffectTrigger != SubEffectTrigger.IMPACT) continue
+			if (definition.subEffects.none { it.trigger == SubEffectTrigger.IMPACT }) continue
 			if (!ClientPlayNetworking.canSend(EffectImpactPayload.TYPE)) continue
 			val points = effect.collectImpacts(level)
 			if (points.isNotEmpty()) {
+				// 内联的 impact 子效果本地生成；引用式的仍然上报给服务端
+				spawnLocalImpactChildren(effect, points)
 				ClientPlayNetworking.send(EffectImpactPayload(effect.id, points))
 			}
 		}
@@ -1059,8 +1478,18 @@ object ClientEffects {
 			}
 			if (definitions.size >= DEFINITION_CACHE_LIMIT) definitions.clear()
 			definitions[payload.definitionHash] = parsed
+			DefinitionCache.store(payload.definitionHash, raw)
 			return parsed
 		}
-		return definitions[payload.definitionHash]
+		definitions[payload.definitionHash]?.let { return it }
+		// 内存里没有就翻本地缓存：重连后服务端以为客户端已持有该定义，不会再发
+		val cached = DefinitionCache.load(payload.definitionHash) ?: return null
+		val parsed = EffectDefinition.parse(cached).getOrElse {
+			AstrorbitsParticle.logger.warn("[effect] cached definition {} rejected: {}", payload.definitionHash, it.message)
+			return null
+		}
+		if (definitions.size >= DEFINITION_CACHE_LIMIT) definitions.clear()
+		definitions[payload.definitionHash] = parsed
+		return parsed
 	}
 }

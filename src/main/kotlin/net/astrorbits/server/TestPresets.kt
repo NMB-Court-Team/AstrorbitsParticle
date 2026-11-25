@@ -192,6 +192,29 @@ object TestPresets {
 			}
 		""".trimIndent(),
 
+		"path" to """
+			{
+			  "style": "astrorbitsparticle:path",
+			  "duration": 6.0,
+			  "emission": {"mode": "stream", "count": 700, "window": [0.0, 4.0], "lifetime": 2.0, "lifetimeJitter": 0.04},
+			  "physics": {"gravity": 0.0},
+			  "appearance": {
+			    "sprite": "minecraft:glow",
+			    "size": 0.14,
+			    "color": "#8AF0FF",
+			    "alphaByAge": [[0, 0.0], [0.08, 1.0], [0.85, 0.9], [1, 0.0]]
+			  },
+			  "visibility": {"requireScene": false, "viewDistance": 160.0},
+			  "params": {
+			    "x": "6*t",
+			    "y": "1.2*sin(8*t)+0.12*t*t*t",
+			    "z": "0",
+			    "samples": 512,
+			    "spread": 0.06
+			  }
+			}
+		""".trimIndent(),
+
 		"rain" to """
 			{
 			  "style": "astrorbitsparticle:rain",

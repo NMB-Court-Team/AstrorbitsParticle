@@ -1,0 +1,14 @@
+{
+  "style": "astrorbitsparticle:spherical_burst",
+  "duration": 1.6,
+  "emission": {"mode": "burst", "count": 220, "lifetime": 1.3, "lifetimeJitter": 0.3},
+  "physics": {"gravity": [0, -3, 0], "drag": 0.6},
+  "appearance": {
+    "sprite": "minecraft:glitter_0",
+    "size": 0.3,
+    "color": "#8AF0FF",
+    "alphaByAge": [[0, 1], [0.7, 0.9], [1, 0]]
+  },
+  "visibility": {"requireScene": false, "viewDistance": 128},
+  "params": {"speed": 7.5, "speedJitter": 0.4, "cone": 180}
+}

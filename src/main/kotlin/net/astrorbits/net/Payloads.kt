@@ -3,13 +3,14 @@ package net.astrorbits.net
 import net.astrorbits.AstrorbitsParticle
 import net.fabricmc.fabric.api.networking.v1.PayloadTypeRegistry
 import net.minecraft.network.RegistryFriendlyByteBuf
+import net.minecraft.world.phys.Vec3
 import net.minecraft.network.codec.StreamCodec
 import net.minecraft.network.codec.StreamDecoder
 import net.minecraft.network.codec.StreamEncoder
 import net.minecraft.network.protocol.common.custom.CustomPacketPayload
 
 /** 协议版本；改动包结构时递增，客户端在连接建立时与服务端比对。 */
-const val PROTOCOL_VERSION = 5
+const val PROTOCOL_VERSION = 6
 
 /** 随机算法版本；改动 [net.astrorbits.math.HashRandom] 或流的取用顺序时递增。 */
 const val RNG_VERSION = 1
@@ -50,6 +51,9 @@ class EffectStartPayload(
 	val definitionHash: Int,
 	/** 客户端已有该 hash 的定义时为 null。 */
 	val definition: String?,
+	/** 父效果传下来的速度与法线；顶层特效为零。 */
+	val velocity: Vec3 = Vec3.ZERO,
+	val normal: Vec3 = Vec3.ZERO,
 ) : CustomPacketPayload {
 	override fun type(): CustomPacketPayload.Type<EffectStartPayload> = TYPE
 
@@ -70,6 +74,12 @@ class EffectStartPayload(
 				buf.writeInt(payload.definitionHash)
 				buf.writeBoolean(payload.definition != null)
 				if (payload.definition != null) buf.writeUtf(payload.definition)
+				buf.writeFloat(payload.velocity.x.toFloat())
+				buf.writeFloat(payload.velocity.y.toFloat())
+				buf.writeFloat(payload.velocity.z.toFloat())
+				buf.writeFloat(payload.normal.x.toFloat())
+				buf.writeFloat(payload.normal.y.toFloat())
+				buf.writeFloat(payload.normal.z.toFloat())
 			},
 			StreamDecoder { buf ->
 				EffectStartPayload(
@@ -84,6 +94,8 @@ class EffectStartPayload(
 					viewPitch = buf.readFloat(),
 					definitionHash = buf.readInt(),
 					definition = if (buf.readBoolean()) buf.readUtf() else null,
+					velocity = Vec3(buf.readFloat().toDouble(), buf.readFloat().toDouble(), buf.readFloat().toDouble()),
+					normal = Vec3(buf.readFloat().toDouble(), buf.readFloat().toDouble(), buf.readFloat().toDouble()),
 				)
 			},
 		)
@@ -134,26 +146,29 @@ class EffectClearPayload : CustomPacketPayload {
  */
 class EffectImpactPayload(
 	val effectId: Long,
-	val positions: FloatArray,
+	/** 每个点 9 个 float：位置、速度、法线。 */
+	val points: FloatArray,
 ) : CustomPacketPayload {
 	override fun type(): CustomPacketPayload.Type<EffectImpactPayload> = TYPE
 
 	companion object {
 		const val MAX_POSITIONS = 8
+		/** 每个点 9 个 float：位置(3)、速度(3)、法线(3)。 */
+		const val POINT_FLOATS = 9
 
 		val TYPE = CustomPacketPayload.Type<EffectImpactPayload>(AstrorbitsParticle.id("effect_impact"))
 
 		val STREAM_CODEC: StreamCodec<RegistryFriendlyByteBuf, EffectImpactPayload> = StreamCodec.of(
 			StreamEncoder { buf, payload ->
-				val count = (payload.positions.size / 3).coerceAtMost(MAX_POSITIONS)
+				val count = (payload.points.size / POINT_FLOATS).coerceAtMost(MAX_POSITIONS)
 				buf.writeLong(payload.effectId)
 				buf.writeVarInt(count)
-				for (i in 0 until count * 3) buf.writeFloat(payload.positions[i])
+				for (i in 0 until count * POINT_FLOATS) buf.writeFloat(payload.points[i])
 			},
 			StreamDecoder { buf ->
 				val effectId = buf.readLong()
 				val count = buf.readVarInt().coerceIn(0, MAX_POSITIONS)
-				EffectImpactPayload(effectId, FloatArray(count * 3) { buf.readFloat() })
+				EffectImpactPayload(effectId, FloatArray(count * POINT_FLOATS) { buf.readFloat() })
 			},
 		)
 	}

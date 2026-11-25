@@ -3,6 +3,7 @@ package net.astrorbits.server
 import net.astrorbits.AstrorbitsParticle
 import net.astrorbits.model.EffectDefinition
 import net.astrorbits.model.Orientation
+import net.astrorbits.model.SpawnContext
 import net.astrorbits.model.SubEffectTrigger
 import net.astrorbits.net.EffectClearPayload
 import net.astrorbits.net.EffectImpactPayload
@@ -65,16 +66,24 @@ class ServerEffect(
 	val durationTicks: Long = (definition.duration * 20f).toLong().coerceAtLeast(1),
 	val depth: Int = 0,
 	val boundsRadius: Float = 16f,
+	/** 从父效果继承的速度与法线，后进服的玩家也要拿到同一份。 */
+	val context: SpawnContext = SpawnContext.NONE,
 ) {
+	/** 累计生成的碰撞子效果数量，仅用于日志。 */
 	var impactSpawns: Int = 0
+	/** 当前统计窗口的起点（tick）与已用额度。 */
+	var impactWindowTick: Long = Long.MIN_VALUE
+	var impactSpawnsInWindow: Int = 0
 }
 
 object ServerEffects {
 	private const val SCAN_INTERVAL = 10
 	private const val DEFINITION_CACHE_LIMIT = 128
-	private const val MAX_IMPACT_SUB_EFFECTS = 8
+
 	private const val MAX_PARTICLE_SUB_EFFECTS = 8
 	private const val MAX_SUB_DEPTH = 3
+	/** 碰撞子效果的计额窗口：20 tick = 1 秒。 */
+	private const val IMPACT_WINDOW_TICKS = 20L
 
 	private data class SubSpawn(
 		val definition: EffectDefinition,
@@ -82,6 +91,7 @@ object ServerEffects {
 		val origin: Vec3,
 		val depth: Int,
 		val viewDirection: Vec3?,
+		val context: SpawnContext = SpawnContext.NONE,
 	)
 
 	/** 一个待生成的粒子消失子特效：在 [sampleAge] 时刻采样，取发射序号 [index] 的位置。 */
@@ -134,10 +144,12 @@ object ServerEffects {
 		seed: Long? = null,
 		depth: Int = 0,
 		direction: Vec3? = null,
+		context: SpawnContext = SpawnContext.NONE,
 	): ServerEffect? {
-		val hash = definition.source.hashCode()
+		// 上下文参与绑定，缓存键要区分，否则复用到别的碰撞点会算错方向
+		val hash = definition.source.hashCode() * 31 + contextHash(context)
 		val bound = boundCache.getOrPut(hash) {
-			EffectBinder.bind(definition).getOrElse {
+			EffectBinder.bind(definition, context).getOrElse {
 				AstrorbitsParticle.logger.warn(
 					"[effect] rejected definition {}: {}", definition.style, it.message,
 				)
@@ -170,6 +182,8 @@ object ServerEffects {
 			durationTicks = durationTicks,
 			depth = depth,
 			boundsRadius = bound.radius * scale,
+			context = context,
+			definitionHash = hash,
 		)
 		effects[id] = effect
 		buildParticleEndSchedule(effect, bound)?.let { particleEnds[id] = it }
@@ -208,38 +222,72 @@ object ServerEffects {
 		server?.playerList?.players?.forEach { ServerPlayNetworking.send(it, payload) }
 	}
 
-	/** 在客户端报告的碰撞点生成一次子特效；总次数按特效封顶。 */
+	/** 上下文的短哈希，用来区分绑定缓存。 */
+	private fun contextHash(context: SpawnContext): Int =
+		context.velocity.hashCode() * 31 + context.normal.hashCode()
+
+	/** 把某个触发时机的链接解析成可播放的定义：内联直接用，引用式查定义表。 */
+	private fun resolveLinks(definition: EffectDefinition, trigger: SubEffectTrigger): List<EffectDefinition> =
+		definition.subEffectLinks(trigger).mapNotNull { link ->
+			// 内联的 end / impact 由客户端本地生成（省一次往返）；particle_end 还需要服务端算死亡时刻
+			if (link.inline != null && trigger != SubEffectTrigger.PARTICLE_END) return@mapNotNull null
+			link.inline ?: link.reference?.let(definitions::get)
+		}
+
+	/** 在客户端报告的碰撞点生成一次子特效；每秒生成次数按配置封顶。 */
 	fun impact(player: ServerPlayer, payload: EffectImpactPayload) {
 		val effect = effects[payload.effectId] ?: return
 		val definition = effect.definition
-		if (definition.subEffectTrigger != SubEffectTrigger.IMPACT) return
-		val target = definition.subEffect?.let(definitions::get) ?: return
-		if (target.subEffect != null) return
+		val targets = resolveLinks(definition, SubEffectTrigger.IMPACT)
+		if (targets.isEmpty()) return
 		if (player.uuid !in effect.subscribers) return
 		if (player.level().dimension() != effect.dimension) return
 		val level = server?.getLevel(effect.dimension) ?: return
 		val distance = definition.visibility.viewDistance + definition.visibility.boundsPadding
 		val maxDistanceSqr = (distance * distance).toDouble()
+		// 按秒计额度：一次性的总量上限会让长循环特效在头一秒就耗尽，之后所有碰撞都没有效果。
+		val now = level.gameTime.toLong()
+		if (effect.impactWindowTick == Long.MIN_VALUE || now - effect.impactWindowTick >= IMPACT_WINDOW_TICKS) {
+			effect.impactWindowTick = now
+			effect.impactSpawnsInWindow = 0
+		}
+		val budget = net.astrorbits.config.ModConfig.maxImpactSubEffects
+		val unlimited = budget <= 0
 		var spawned = 0
 		var i = 0
-		while (i + 2 < payload.positions.size && effect.impactSpawns < MAX_IMPACT_SUB_EFFECTS) {
-			val x = payload.positions[i].toDouble()
-			val y = payload.positions[i + 1].toDouble()
-			val z = payload.positions[i + 2].toDouble()
-			i += 3
+		val stride = EffectImpactPayload.POINT_FLOATS
+		while (i + stride - 1 < payload.points.size && (unlimited || effect.impactSpawnsInWindow < budget)) {
+			val x = payload.points[i].toDouble()
+			val y = payload.points[i + 1].toDouble()
+			val z = payload.points[i + 2].toDouble()
+			val vx = payload.points[i + 3].toDouble()
+			val vy = payload.points[i + 4].toDouble()
+			val vz = payload.points[i + 5].toDouble()
+			val nx = payload.points[i + 6].toDouble()
+			val ny = payload.points[i + 7].toDouble()
+			val nz = payload.points[i + 8].toDouble()
+			i += stride
 			if (!x.isFinite() || !y.isFinite() || !z.isFinite()) continue
 			val position = Vec3(x, y, z)
 			if (position.distanceToSqr(effect.origin) > maxDistanceSqr) continue
 			if (!level.isLoaded(BlockPos.containing(position))) continue
 			if (effect.depth >= MAX_SUB_DEPTH) break
-			if (play(target, level, position, 1f, null, effect.depth + 1, effect.viewDirection) == null) continue
-			effect.impactSpawns++
-			spawned++
+			val context = SpawnContext(
+				velocity = if (vx.isFinite() && vy.isFinite() && vz.isFinite()) Vec3(vx, vy, vz) else Vec3.ZERO,
+				normal = if (nx.isFinite() && ny.isFinite() && nz.isFinite()) Vec3(nx, ny, nz) else Vec3.ZERO,
+			)
+			for (target in targets) {
+				if (!unlimited && effect.impactSpawnsInWindow >= budget) break
+				if (play(target, level, position, 1f, null, effect.depth + 1, effect.viewDirection, context) == null) continue
+				effect.impactSpawns++
+				effect.impactSpawnsInWindow++
+				spawned++
+			}
 		}
 		if (spawned > 0) {
 			AstrorbitsParticle.logger.info(
-				"[effect] impact id={} spawned {} sub-effect(s) of {}",
-				effect.id, spawned, target.style,
+				"[effect] impact id={} spawned {} sub-effect(s) across {} target(s)",
+				effect.id, spawned, targets.size,
 			)
 		}
 	}
@@ -272,11 +320,10 @@ object ServerEffects {
 	 */
 	private fun buildParticleEndSchedule(effect: ServerEffect, bound: BoundEffect): ParticleEndSchedule? {
 		val definition = effect.definition
-		if (definition.subEffectTrigger != SubEffectTrigger.PARTICLE_END) return null
+		if (definition.subEffects.none { it.trigger == SubEffectTrigger.PARTICLE_END }) return null
 		if (definition.loop || definition.reverse || definition.timeScale != 1f) return null
 		if (!bound.style.cyclicEmission) return null
-		val target = definition.subEffect?.let(definitions::get) ?: return null
-		if (target.subEffect != null) return null
+		if (resolveLinks(definition, SubEffectTrigger.PARTICLE_END).isEmpty()) return null
 		val u = visibleFraction(bound)
 		if (u <= 0f) return null
 		val count = bound.count
@@ -324,11 +371,9 @@ object ServerEffects {
 				iterator.remove()
 				continue
 			}
-			val target = effect.definition.subEffect?.let(definitions::get)
+			val targets = resolveLinks(effect.definition, SubEffectTrigger.PARTICLE_END)
 			val level = server.getLevel(effect.dimension)
-			if (target == null || target.subEffect != null || level == null ||
-				effect.depth >= MAX_SUB_DEPTH
-			) {
+			if (targets.isEmpty() || level == null || effect.depth >= MAX_SUB_DEPTH) {
 				iterator.remove()
 				continue
 			}
@@ -337,13 +382,18 @@ object ServerEffects {
 				if (entry.tick > now) break
 				schedule.cursor++
 				val position = particleEndPosition(effect, schedule, entry) ?: continue
-				pending += SubSpawn(target, level, position, effect.depth + 1, effect.viewDirection)
+				// 用前后两帧位置差当成粒子速度，子效果可以写 vx/vy/vz 模拟惯性
+				val velocity = particleEndVelocity(effect, schedule, entry, position)
+				val context = SpawnContext(velocity = velocity)
+				for (target in targets) {
+					pending += SubSpawn(target, level, position, effect.depth + 1, effect.viewDirection, context)
+				}
 				schedule.spawns++
 			}
 			if (schedule.spawns > 0 && schedule.cursor >= schedule.entries.size) {
 				AstrorbitsParticle.logger.info(
-					"[effect] particle_end id={} spawned {} sub-effect(s) of {}",
-					effect.id, schedule.spawns, target.style,
+					"[effect] particle_end id={} spawned {} sub-effect(s) across {} target(s)",
+					effect.id, schedule.spawns, targets.size,
 				)
 			}
 			if (schedule.cursor >= schedule.entries.size || schedule.spawns >= MAX_PARTICLE_SUB_EFFECTS) {
@@ -351,7 +401,7 @@ object ServerEffects {
 			}
 		}
 		for (spawn in pending) {
-			play(spawn.definition, spawn.level, spawn.origin, 1f, null, spawn.depth, spawn.viewDirection)
+			play(spawn.definition, spawn.level, spawn.origin, 1f, null, spawn.depth, spawn.viewDirection, spawn.context)
 		}
 	}
 
@@ -377,6 +427,21 @@ object ServerEffects {
 			i++
 		}
 		return null
+	}
+
+	/** 粒子在消失前的速度：再采样 1 tick 之前的位置做差。 */
+	private fun particleEndVelocity(
+		effect: ServerEffect,
+		schedule: ParticleEndSchedule,
+		entry: ParticleEndEntry,
+		current: Vec3,
+	): Vec3 {
+		val previousAge = (entry.sampleAge - 0.05f).coerceAtLeast(0f)
+		if (previousAge >= entry.sampleAge) return Vec3.ZERO
+		val previous = particleEndPosition(effect, schedule, ParticleEndEntry(entry.tick, entry.index, previousAge))
+			?: return Vec3.ZERO
+		val delta = current.subtract(previous).scale(1.0 / (entry.sampleAge - previousAge).toDouble())
+		return if (delta.lengthSqr() > 64.0 * 64.0) Vec3.ZERO else delta
 	}
 
 	private fun rotateView(offset: Vec3, effect: ServerEffect): Vec3 {
@@ -418,15 +483,15 @@ object ServerEffects {
 					ServerPlayNetworking.send(it, payload)
 				}
 			}
-			val subId = effect.definition.subEffect ?: continue
-			if (effect.definition.subEffectTrigger != SubEffectTrigger.END) continue
-			if (effect.depth >= MAX_SUB_DEPTH) continue
-			val target = definitions[subId] ?: continue
-			val level = server.getLevel(effect.dimension) ?: continue
-			pending += SubSpawn(target, level, effect.origin, effect.depth + 1, effect.viewDirection)
+			for (link in effect.definition.subEffectLinks(SubEffectTrigger.END)) {
+				if (effect.depth >= MAX_SUB_DEPTH) break
+				val target = link.inline ?: link.reference?.let(definitions::get) ?: continue
+				val level = server.getLevel(effect.dimension) ?: continue
+				pending += SubSpawn(target, level, effect.origin, effect.depth + 1, effect.viewDirection)
+			}
 		}
 		for (spawn in pending) {
-			play(spawn.definition, spawn.level, spawn.origin, 1f, null, spawn.depth, spawn.viewDirection)
+			play(spawn.definition, spawn.level, spawn.origin, 1f, null, spawn.depth, spawn.viewDirection, spawn.context)
 		}
 	}
 
@@ -483,6 +548,8 @@ object ServerEffects {
 			viewPitch = direction?.let(::viewPitch) ?: 0f,
 			definitionHash = effect.definitionHash,
 			definition = if (known) null else effect.definition.source,
+			velocity = effect.context.velocity,
+			normal = effect.context.normal,
 		)
 		ServerPlayNetworking.send(player, payload)
 		if (!known) {

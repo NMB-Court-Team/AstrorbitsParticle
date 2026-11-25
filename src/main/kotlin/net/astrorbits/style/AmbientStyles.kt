@@ -249,5 +249,6 @@ object BuiltinStyles {
 		ParticleStyles.register(Comet)
 		ParticleStyles.register(Ambience)
 		ParticleStyles.register(Rain)
+		ParticleStyles.register(ExprPath)
 	}
 }
