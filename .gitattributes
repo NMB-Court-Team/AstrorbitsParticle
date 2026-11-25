@@ -7,3 +7,6 @@
 # These are Windows script files and should use crlf
 *.bat           text eol=crlf
 
+# 粒子采样基线按字节比较，检出时保留 LF
+/golden/*.txt   text eol=lf
+
