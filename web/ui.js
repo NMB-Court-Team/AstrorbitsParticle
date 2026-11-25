@@ -528,6 +528,8 @@
 	function autoGroundY() {
 		const playback = state.playback;
 		if (!playback) return -6;
+		const params = state.bound.styleParams;
+		if (state.def.style === 'astrorbitsparticle:rain' && params.heightOffset > 0 && !params.wrap) return 0;
 		const ys = [];
 		for (const fraction of [0.3, 0.6, 0.9]) {
 			const buffer = playback.sample(state.def.duration * fraction, false);

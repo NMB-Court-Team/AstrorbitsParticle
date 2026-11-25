@@ -54,10 +54,11 @@ object TestPresets {
 			    "sprite": "minecraft:spark_0",
 			    "size": 0.24,
 			    "color": "#B388FF",
+			    "colorByAge": [[0, "#ECDEFF"], [0.36, "#B388FF"], [1, "#6152E6"]],
 			    "alphaByAge": [[0, 1.0], [0.75, 0.8], [1, 0.0]]
 			  },
 			  "visibility": {"requireScene": false, "viewDistance": 128.0},
-			  "params": {"planeNormal": [0, 1, 0], "speed": 8.0, "thickness": 0.2}
+			  "params": {"planeNormal": [0.24, 1, -0.16], "speed": 8.0, "thickness": 0.28}
 			}
 		""".trimIndent(),
 
@@ -88,24 +89,26 @@ object TestPresets {
 			{
 			  "style": "astrorbitsparticle:spiral",
 			  "duration": 6.0,
-			  "emission": {"count": 1000, "lifetime": 5.0, "lifetimeJitter": 0.06},
+			  "emission": {"mode": "stream", "count": 1000, "window": [0.0, 5.5], "lifetime": 3.2, "lifetimeJitter": 0.12},
 			  "physics": {"gravity": 0.0},
 			  "appearance": {
 			    "sprite": "minecraft:end_rod",
-			    "size": 0.16,
+			    "size": 0.19,
 			    "color": "#8AF0FF",
+			    "colorByAge": [[0, "#D5FCFF"], [0.55, "#8AF0FF"], [1, "#906CFF"]],
 			    "alphaByAge": [[0, 0.0], [0.08, 1.0], [0.75, 0.9], [1, 0.0]]
 			  },
 			  "visibility": {"requireScene": false, "viewDistance": 128.0},
 			  "params": {
 			    "axis": [0, 1, 0],
-			    "radius": 1.8,
-			    "angularSpeed": 170.0,
-			    "axialSpeed": 1.1,
-			    "strands": 2,
-			    "phaseJitter": 2.0,
-			    "scatter": 0.15,
-			    "scatterGrowth": 1.5
+			    "radius": 3.6,
+			    "radiusJitter": 0.18,
+			    "angularSpeed": 155.0,
+			    "axialSpeed": 2.6,
+			    "strands": 3,
+			    "phaseJitter": 32.0,
+			    "scatter": 0.9,
+			    "scatterGrowth": 1.25
 			  }
 			}
 		""".trimIndent(),
@@ -141,21 +144,24 @@ object TestPresets {
 			  "style": "astrorbitsparticle:comet",
 			  "duration": 4.0,
 			  "emission": {"count": 1, "lifetime": 4.0, "lifetimeJitter": 0.0},
-			  "physics": {"gravity": -6.0},
+			  "physics": {"gravity": -3.4, "drag": 0.16},
 			  "appearance": {
 			    "sprite": "minecraft:glow",
-			    "size": 0.3,
+			    "size": 0.24,
+			    "sizeByAge": [[0, 1.0], [0.55, 0.82], [1, 0.32]],
 			    "color": "#FFE9A8",
+			    "colorByAge": [[0, "#FFF3C4"], [0.3, "#FFBF63"], [1, "#D879E6"]],
 			    "alphaByAge": [[0, 1.0], [0.85, 1.0], [1, 0.0]]
 			  },
 			  "visibility": {"requireScene": false, "viewDistance": 128.0},
 			  "params": {
-			    "velocity": [0, 3, 10],
+			    "velocity": [6, 4, 2],
 			    "headScale": 3.5,
 			    "headColor": "#FFFFFF",
-			    "tailCount": 100,
-			    "tailLag": 0.8,
-			    "tailSpread": 0.35
+			    "tailCount": 156,
+			    "tailLag": 1.3,
+			    "tailSpread": 0.85,
+			    "tailFade": 1.0
 			  }
 			}
 		""".trimIndent(),
@@ -189,20 +195,23 @@ object TestPresets {
 		"rain" to """
 			{
 			  "style": "astrorbitsparticle:rain",
-			  "duration": 15.0,
-			  "emission": {"count": 800, "lifetime": 15.0, "lifetimeJitter": 0.0},
+			  "duration": 12.0,
+			  "emission": {"mode": "stream", "count": 1350, "window": [0.0, 12.0], "lifetime": 1.7, "lifetimeJitter": 0.1},
 			  "physics": {"gravity": 0.0},
 			  "appearance": {
-			    "sprite": "minecraft:splash_0",
-			    "size": 0.14,
-			    "color": "#8FB8FF",
-			    "alphaByAge": [[0, 0.0], [0.05, 0.55], [0.95, 0.55], [1, 0.0]]
+			    "sprite": "minecraft:drip_fall",
+			    "size": 0.24,
+			    "color": "#AED6FF",
+			    "alphaByAge": [[0, 0.8], [1, 0.8]],
+			    "blend": "alpha"
 			  },
 			  "visibility": {"requireScene": false, "viewDistance": 128.0},
 			  "params": {
 			    "direction": [0.12, -1, 0.0],
-			    "speedRange": [14.0, 22.0],
-			    "area": [20, 14, 20]
+			    "speedRange": [10.0, 16.0],
+			    "area": [20, 5, 20],
+			    "heightOffset": 7,
+			    "wrap": false
 			  }
 			}
 		""".trimIndent(),

@@ -1,5 +1,5 @@
 /*
- * styles.js — 9 个内置样式的参数声明与运动核
+ * styles.js — 内置样式的参数声明与粒子采样
  *
  * 参数声明逐条抄自 src/main/kotlin/net/astrorbits/style/{BurstStyles,FlowStyles,AmbientStyles}.kt
  * 的 StyleSchema；sample() 是这些文件里 sample() 的逐行移植。随机流的取用顺序不能改，
@@ -400,14 +400,14 @@
 		summary: '绕轴旋转并上升的多股螺旋，可加径向扩散',
 		schema: schemaOf([
 			vec('axis', 0, 1, 0, '螺旋轴'),
-			num('radius', 1.6, '旋转半径（块），可写含 t 的表达式', '0..32', 0, 32),
-			num('radiusJitter', 0.04, '半径随机抖动比例', '0..1', 0, 1),
+			num('radius', 3.2, '旋转半径（块），可写含 t 的表达式', '0..32', 0, 32),
+			num('radiusJitter', 0.16, '半径随机抖动比例', '0..1', 0, 1),
 			num('angularSpeed', 180, '角速度（度/秒），可写表达式，负值反向旋转'),
-			num('axialSpeed', 0.9, '轴向速度（块/秒），可写表达式'),
+			num('axialSpeed', 2.4, '轴向速度（块/秒），按粒子出生后的时间积分'),
 			num('phase', 0, '全局初相位（度）'),
-			num('phaseJitter', 6, '每粒子相位抖动（度）', '0..90', 0, 90),
+			num('phaseJitter', 28, '每粒子相位抖动（度）', '0..90', 0, 90),
 			int('strands', 1, '螺旋股数，2 即双螺旋', '1..16', 1, 16),
-			num('scatter', 0, '径向随机扩散速度（块/秒）', '0..16', 0, 16),
+			num('scatter', 0.6, '随机扩散距离（块），在特效时长处达到该值', '0..16', 0, 16),
 			num('scatterGrowth', 1, '扩散随年龄的指数', '0..4', 0, 4),
 		]),
 		bind(b) {
@@ -423,7 +423,6 @@
 			const axis = C.vlen(p.axis[0], p.axis[1], p.axis[2]) < 1e-9 ? [0, 1, 0] : C.vnorm(p.axis[0], p.axis[1], p.axis[2]);
 			C.orthoBasis(axis, _basis);
 			const radiusBase = p.radius.at(age);
-			const axial = p.axial.at(age);
 			const strands = Math.max(1, p.strands);
 			for (let i = 0; i < effect.count; i++) {
 				const life = C.EmissionMath.lifetime(effect.emission, rand, i);
@@ -433,6 +432,7 @@
 				const baseAngle = (p.phase + 360 * strand / strands +
 					p.phaseJitter * (rand.unit(C.Streams.PHASE, i) - 0.5)) * C.DEG;
 				const angle = baseAngle + p.angular.at(local) * C.DEG;
+				const axial = p.axial.at(local);
 				const radius = radiusBase * (1 + p.radiusJitter * rand.signed(C.Streams.RADIUS, i));
 				const cos = Math.cos(angle) * radius;
 				const sin = Math.sin(angle) * radius;
@@ -516,17 +516,17 @@
 		title: '彗星',
 		icon: 'comet',
 		accent: '#ffe9a8',
-		summary: '一颗主体拖出衰减尾迹，整条轨迹连续求出',
+		summary: '主体拖出密集亮尾，远端散成细小尘埃',
 		cyclicEmission: false,
 		schema: schemaOf([
 			vec('velocity', 0, 5, 0, '主体初速度（块/秒）'),
 			num('headScale', 3, '主体尺寸相对 appearance.size 的倍数', '0.1..16', 0.1, 16),
 			color('headColor', '主体颜色，缺省用 appearance.color'),
 			int('tailCount', 90, '尾迹粒子数，总粒子数为 1 加该值', '0..1024', 0, 1024),
-			num('tailLag', 0.9, '尾迹最长滞后时间（秒）', '0.01..16', 0.01, 16),
-			num('tailSpread', 0.4, '最大扩散半径（块）', '0..16', 0, 16),
+			num('tailLag', 1.2, '尾迹最长滞后时间（秒）', '0.01..16', 0.01, 16),
+			num('tailSpread', 0.65, '尘埃最大扩散半径（块）', '0..16', 0, 16),
 			num('tailSpreadGrowth', 1.6, '扩散随滞后的指数', '0..4', 0, 4),
-			num('tailWobble', 0.06, '尾迹低频抖动幅度（块）', '0..4', 0, 4),
+			num('tailWobble', 0.12, '尾端低频摆动幅度（块）', '0..4', 0, 4),
 			num('tailFade', 1.4, '尾部亮度衰减指数', '0..8', 0, 8),
 		]),
 		bind(b) {
@@ -550,25 +550,27 @@
 			C.posInto(_pos, origin[0], origin[1], origin[2], p.velocity[0], p.velocity[1], p.velocity[2],
 				effect.physics.gravity, effect.physics.drag, effect.physics.wind, age);
 			C.emit(effect, rand, 0, age, u, _pos[0], _pos[1], _pos[2], out, p.headScale, 1, p.headColor);
+			const f = Math.fround;
 			for (let j = 1; j <= p.tailCount; j++) {
-				const tau = p.tailLag * j / p.tailCount;
-				const past = age - tau;
-				if (past <= 0) continue;
+				const slot = f((j - 0.5) / p.tailCount);
+				const ratio = f(slot * f(f(0.45) + f(f(0.55) * slot)));
+				const tau = f(p.tailLag * ratio);
+				const past = f(age - tau);
+				if (past <= 0) break;
 				C.posInto(_pos, origin[0], origin[1], origin[2], p.velocity[0], p.velocity[1], p.velocity[2],
 					effect.physics.gravity, effect.physics.drag, effect.physics.wind, past);
-				const ratio = tau / p.tailLag;
 				const spread = p.tailSpread * Math.pow(ratio, p.tailSpreadGrowth);
 				C.sphereInto(_dir, rand, j);
 				const phase0 = rand.unit(C.Streams.PHASE, j, 0) * C.TAU;
 				const phase1 = rand.unit(C.Streams.PHASE, j, 1) * C.TAU;
 				const phase2 = rand.unit(C.Streams.PHASE, j, 2) * C.TAU;
-				const wobble = p.tailWobble;
+				const wobble = f(p.tailWobble * ratio);
 				const alpha = Math.pow(Math.max(0, 1 - ratio), p.tailFade);
-				C.emit(effect, rand, j, age, 0.35,
-					_pos[0] + _dir[0] * spread + wobble * Math.sin(3.1 * age + phase0),
-					_pos[1] + _dir[1] * spread + wobble * Math.sin(2.7 * age + phase1),
-					_pos[2] + _dir[2] * spread + wobble * Math.sin(3.7 * age + phase2),
-					out, 1, alpha);
+				C.emit(effect, rand, j, age, ratio,
+					_pos[0] + _dir[0] * spread + wobble * Math.sin(3.1 * past + phase0),
+					_pos[1] + _dir[1] * spread + wobble * Math.sin(2.7 * past + phase1),
+					_pos[2] + _dir[2] * spread + wobble * Math.sin(3.7 * past + phase2),
+					out, f(1 - f(f(0.55) * ratio)), alpha);
 			}
 		},
 	});
@@ -660,11 +662,12 @@
 		title: '雨',
 		icon: 'rain',
 		accent: '#8fb8ff',
-		summary: '体积内循环下落的雨丝，可按速度差分层',
+		summary: '体积内下落的雨滴，撞到地面后溅开',
 		schema: schemaOf([
 			vec('direction', 0.12, -1, 0, '下落方向，内部归一化'),
 			numbers('speedRange', [14, 22], '速度区间 [最小, 最大]（块/秒），差速来源'),
 			vec('area', 26, 18, 26, '降雨体积（块）'),
+			num('heightOffset', 0, '雨区中心相对于特效原点的高度（块）', '-128..128', -128, 128),
 			num('streakLength', 0.8, '保留未使用；拖尾用 appearance.stretch', '0..10', 0, 10),
 			int('trailCount', 0, '每条雨丝额外挂的尾迹粒子数', '0..16', 0, 16),
 			num('trailSpread', 0.08, '尾迹逐段横向扩散（块）', '0..4', 0, 4),
@@ -676,7 +679,7 @@
 			const hi = range.length > 1 ? range[1] : 22;
 			return {
 				direction: b.vec3('direction'), speedMin: Math.min(lo, hi), speedMax: Math.max(lo, hi),
-				area: b.vec3('area'), streakLength: b.number('streakLength'),
+				area: b.vec3('area'), heightOffset: b.number('heightOffset'), streakLength: b.number('streakLength'),
 				trailCount: Math.max(0, b.int('trailCount')), trailSpread: b.number('trailSpread'), wrap: b.bool('wrap'),
 			};
 		},
@@ -694,20 +697,21 @@
 			const dir = C.vlen(p.direction[0], p.direction[1], p.direction[2]) < 1e-9
 				? [0, -1, 0] : C.vnorm(p.direction[0], p.direction[1], p.direction[2]);
 			const perDrop = 1 + p.trailCount;
+			const originY = origin[1] + p.heightOffset;
 			for (let drop = 0; drop < effect.count; drop++) {
 				const life = C.EmissionMath.lifetime(effect.emission, rand, drop);
 				const local = age - C.EmissionMath.birth(effect.emission, rand, drop, effect.count);
 				if (local <= 0 || local >= life) continue;
 				const speed = p.speedMin + (p.speedMax - p.speedMin) * rand.unit(C.Streams.SPEED, drop);
 				const baseX = origin[0] + (rand.unit(C.Streams.JITTER, drop, 100) - 0.5) * p.area[0];
-				const baseY = origin[1] + (rand.unit(C.Streams.JITTER, drop, 101) - 0.5) * p.area[1];
+				const baseY = originY + (rand.unit(C.Streams.JITTER, drop, 101) - 0.5) * p.area[1];
 				const baseZ = origin[2] + (rand.unit(C.Streams.JITTER, drop, 102) - 0.5) * p.area[2];
 				C.posInto(_pos, baseX, baseY, baseZ, dir[0] * speed, dir[1] * speed, dir[2] * speed,
 					effect.physics.gravity, effect.physics.drag, effect.physics.wind, local);
 				let x = _pos[0], y = _pos[1], z = _pos[2];
 				if (p.wrap) {
 					x = wrapPos(x, origin[0], p.area[0]);
-					y = wrapPos(y, origin[1], p.area[1]);
+					y = wrapPos(y, originY, p.area[1]);
 					z = wrapPos(z, origin[2], p.area[2]);
 				}
 				for (let segment = 0; segment < perDrop; segment++) {

@@ -108,10 +108,15 @@
 		},
 	};
 
+	const RAIN_STYLE = 'astrorbitsparticle:rain';
+	const constantCurve = () => [[0, 1], [1, 1]];
+
 	function parseDefinition(input, depth = 0) {
 		const obj = typeof input === 'string' ? JSON.parse(input) : input;
 		if (!isObj(obj)) throw new Error('definition is not a JSON object');
 
+		const style = str(obj, 'style', 'astrorbitsparticle:radial_burst');
+		const rain = style === RAIN_STYLE;
 		const duration = clamp(flt(obj, 'duration', 4), 0.05, 3600);
 		const emissionRaw = objOr(obj.emission) || {};
 		const window = Array.isArray(emissionRaw.window) ? emissionRaw.window : null;
@@ -140,11 +145,11 @@
 			spriteCycleTicks: clamp(integer(a, 'spriteCycleTicks', 2), 1, 200),
 			size: a.size === undefined ? null : a.size,
 			sizeJitter: flt(a, 'sizeJitter', 0.15),
-			sizeByAge: a.sizeByAge === undefined ? null : a.sizeByAge,
+			sizeByAge: a.sizeByAge ?? (rain ? constantCurve() : null),
 			color: a.color === undefined ? null : a.color,
 			colorJitter: flt(a, 'colorJitter', 0),
 			colorByAge: a.colorByAge === undefined ? null : a.colorByAge,
-			alphaByAge: a.alphaByAge === undefined ? null : a.alphaByAge,
+			alphaByAge: a.alphaByAge ?? (rain ? constantCurve() : null),
 			blend: enumOf(str(a, 'blend', 'additive'), ['additive', 'alpha'], 'additive'),
 			fullbright: boolv(a, 'fullbright', true),
 			stretch: a.stretch === undefined ? null : a.stretch,
@@ -213,7 +218,9 @@
 
 		let splash = null;
 		const sp = objOr(obj.splash);
-		if (sp && boolv(sp, 'enabled', true)) {
+		if (rain && obj.splash === undefined) {
+			splash = { color: '#BBD8FF', count: 1, size: 0.16, speed: 1.2, life: 0.32 };
+		} else if (sp && boolv(sp, 'enabled', true)) {
 			splash = {
 				color: sp.color === undefined ? null : sp.color,
 				count: clamp(integer(sp, 'count', 4), 1, 16),
@@ -262,7 +269,7 @@
 		}
 
 		return {
-			style: str(obj, 'style', 'astrorbitsparticle:radial_burst'),
+			style,
 			duration,
 			loop: boolv(obj, 'loop', false),
 			orientation: enumOf(str(obj, 'orientation', 'world'), ['world', 'view'], 'world'),
@@ -347,6 +354,8 @@
 			out.splash = { enabled: true, count: def.splash.count, size: def.splash.size,
 				speed: def.splash.speed, life: def.splash.life };
 			if (def.splash.color !== null) out.splash.color = def.splash.color;
+		} else if (def.style === RAIN_STYLE) {
+			out.splash = { enabled: false };
 		}
 		if (def.visibility.viewDistance !== 96 || !def.visibility.requireScene || def.visibility.boundsPadding !== 1) {
 			out.visibility = Object.assign({}, def.visibility);
@@ -396,17 +405,18 @@
 
 		const a = def.appearance;
 		const appearance = {};
+		const rain = def.style === RAIN_STYLE;
 		if (a.sprite !== d.appearance.sprite) appearance.sprite = a.sprite;
 		if (a.spriteVariation !== d.appearance.spriteVariation) appearance.spriteVariation = a.spriteVariation;
 		if (a.spriteCycleTicks !== d.appearance.spriteCycleTicks) appearance.spriteCycleTicks = a.spriteCycleTicks;
 		// size / sizeByAge / alphaByAge / stretch / spin 在解析期是 null，绑定期的默认值如下
 		if (a.size !== null && !sameNumber(a.size, 0.2)) appearance.size = a.size;
 		if (!sameNumber(a.sizeJitter, d.appearance.sizeJitter)) appearance.sizeJitter = a.sizeJitter;
-		if (a.sizeByAge !== null && !sameValue(a.sizeByAge, [[0, 1], [1, 0]])) appearance.sizeByAge = a.sizeByAge;
+		if (a.sizeByAge !== null && !sameValue(a.sizeByAge, rain ? constantCurve() : [[0, 1], [1, 0]])) appearance.sizeByAge = a.sizeByAge;
 		if (a.color !== null && !sameValue(String(a.color).toUpperCase(), '#FFFFFF')) appearance.color = a.color;
 		if (!sameNumber(a.colorJitter, 0)) appearance.colorJitter = a.colorJitter;
 		if (a.colorByAge !== null) appearance.colorByAge = a.colorByAge;
-		if (a.alphaByAge !== null && !sameValue(a.alphaByAge, [[0, 1], [0.7, 1], [1, 0]])) appearance.alphaByAge = a.alphaByAge;
+		if (a.alphaByAge !== null && !sameValue(a.alphaByAge, rain ? constantCurve() : [[0, 1], [0.7, 1], [1, 0]])) appearance.alphaByAge = a.alphaByAge;
 		if (a.blend !== d.appearance.blend) appearance.blend = a.blend;
 		if (!a.fullbright) appearance.fullbright = false;
 		if (a.stretch !== null && !sameNumber(a.stretch, 0)) appearance.stretch = a.stretch;
@@ -444,6 +454,8 @@
 			if (!sameNumber(sp.speed, 1.2)) splash.speed = sp.speed;
 			if (!sameNumber(sp.life, 0.45)) splash.life = sp.life;
 			out.splash = splash;
+		} else if (rain) {
+			out.splash = { enabled: false };
 		}
 
 		const v = def.visibility;
@@ -629,7 +641,6 @@
 				this.splashSpawn = new Float32Array(MAX_SPLASH_PARTICLES);
 				this.splashActive = new Uint8Array(MAX_SPLASH_PARTICLES);
 				this.splashInside = new Uint8Array(bound.count);
-				this.splashHidden = new Uint8Array(bound.count);
 				this.splashHiddenUntil = new Float32Array(bound.count).fill(-1);
 				this.maxLifetime = bound.emission.lifetime * (1 + Math.abs(bound.emission.lifetimeJitter));
 				this.splashCursor = 0;
@@ -685,7 +696,7 @@
 			if (!this.bound.splash) return;
 			this.splashActive.fill(0);
 			this.splashInside.fill(0);
-			this.splashHidden.fill(0);
+			this.splashHiddenUntil.fill(-1);
 			this.splashCursor = 0;
 			this.splashSerial = 0;
 		}
@@ -767,12 +778,12 @@
 		}
 
 		/** 已落地的雨滴源粒子不再绘制；轨迹仍按历史事件生成。 */
-		hideCollided(out) {
-			if (!this.splashHidden) return;
+		hideCollided(out, age) {
+			if (!this.splashHiddenUntil) return;
 			if (this.keepFlags.length < out.count) this.keepFlags = new Uint8Array(Math.max(out.count, this.keepFlags.length * 2));
 			for (let i = 0; i < out.count; i++) {
 				const id = out.ids[i];
-				this.keepFlags[i] = id >= 0 && id < this.splashHidden.length && this.splashHidden[id] ? 0 : 1;
+				this.keepFlags[i] = id >= 0 && id < this.splashHiddenUntil.length && age < this.splashHiddenUntil[id] ? 0 : 1;
 			}
 			const keep = this.keepFlags;
 			let write = 0;
@@ -791,7 +802,7 @@
 		sample(age, withTrail) {
 			if (this.stopped) this.sampleStoppedInto(this.buffer, this.cycle, age);
 			else this.sampleRawInto(this.buffer, this.cycle, age);
-			this.hideCollided(this.buffer);
+			this.hideCollided(this.buffer, age);
 			if (withTrail !== false) this.appendTrails(this.buffer, age);
 			if (this.rotates) this.rotate(this.buffer);
 			return this.buffer;
@@ -1197,13 +1208,11 @@
 				const slot = id >= 0 && id < this.bound.count ? id : 0;
 				if (!this.isSolidAt(wy)) {
 					this.splashInside[slot] = 0;
-					this.splashHidden[slot] = 0;
 					continue;
 				}
 				// 已经落地过的雨滴等它死亡再生：同一颗只溅一次
 				if (this.splashInside[slot] || age < this.splashHiddenUntil[slot]) continue;
 				this.splashInside[slot] = 1;
-				this.splashHidden[slot] = 1;
 				this.splashHiddenUntil[slot] = age + this.maxLifetime;
 				this.spawnSplash(Math.floor(wx) + 0.5, this.groundY, Math.floor(wz) + 0.5, age, scaleFactor);
 			}

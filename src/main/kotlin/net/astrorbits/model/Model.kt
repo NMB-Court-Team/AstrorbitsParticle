@@ -4,6 +4,7 @@ import com.google.gson.JsonArray
 import com.google.gson.JsonElement
 import com.google.gson.JsonObject
 import com.google.gson.JsonParser
+import com.google.gson.JsonPrimitive
 import net.minecraft.resources.Identifier
 import net.minecraft.world.phys.Vec3
 
@@ -195,6 +196,7 @@ data class EffectDefinition(
 
 			val style = Identifier.tryParse(obj.string("style", "astrorbitsparticle:radial_burst"))
 				?: error("invalid style id")
+			val rain = style.toString() == "astrorbitsparticle:rain"
 			val duration = obj.float("duration", 4f).coerceIn(0.05f, MAX_DURATION)
 			val loop = obj.bool("loop", false)
 			val orientation = Orientation.parse(obj.string("orientation", "world"))
@@ -207,9 +209,13 @@ data class EffectDefinition(
 			val emission = obj.objectOrNull("emission")?.let { parseEmission(it, duration) }
 				?: parseEmission(JsonObject(), duration)
 			val physics = obj.objectOrNull("physics")?.let(::parsePhysics) ?: Physics()
-			val appearance = obj.objectOrNull("appearance")?.let(::parseAppearance) ?: Appearance()
+			val appearance = parseAppearance(obj.objectOrNull("appearance") ?: JsonObject(), rain)
 			val trail = obj.objectOrNull("trail")?.let(::parseTrail)
-			val splash = obj.objectOrNull("splash")?.let(::parseSplash)
+			val splash = if (rain && !obj.has("splash")) {
+				Splash(color = JsonPrimitive("#BBD8FF"), count = 1, size = 0.16f, life = 0.32f)
+			} else {
+				obj.objectOrNull("splash")?.let(::parseSplash)
+			}
 			val visibility = obj.objectOrNull("visibility")?.let(::parseVisibility) ?: Visibility()
 			val params = obj.objectOrNull("params") ?: JsonObject()
 
@@ -239,23 +245,27 @@ data class EffectDefinition(
 			wind = obj.vec3("wind", Vec3.ZERO),
 		)
 
-		private fun parseAppearance(obj: JsonObject): Appearance = Appearance(
+		private fun parseAppearance(obj: JsonObject, rain: Boolean): Appearance = Appearance(
 			sprite = Identifier.tryParse(obj.string("sprite", "minecraft:generic_0"))
 				?: Identifier.withDefaultNamespace("generic_0"),
 			spriteVariation = SpriteVariation.parse(obj.string("spriteVariation", "particle")),
 			spriteCycleTicks = obj.int("spriteCycleTicks", 2).coerceIn(1, 200),
 			size = obj.get("size"),
 			sizeJitter = obj.float("sizeJitter", 0.15f),
-			sizeByAge = obj.get("sizeByAge"),
+			sizeByAge = appearanceCurve(obj, "sizeByAge", rain),
 			color = obj.get("color"),
 			colorJitter = obj.float("colorJitter", 0f),
 			colorByAge = obj.get("colorByAge"),
-			alphaByAge = obj.get("alphaByAge"),
+			alphaByAge = appearanceCurve(obj, "alphaByAge", rain),
 			blend = Blend.parse(obj.string("blend", "additive")),
 			fullbright = obj.bool("fullbright", true),
 			stretch = obj.get("stretch"),
 			spin = obj.get("spin"),
 		)
+
+		private fun appearanceCurve(obj: JsonObject, key: String, rain: Boolean): JsonElement? =
+			obj.get(key)?.takeUnless { it.isJsonNull }
+				?: if (rain) JsonParser.parseString("[[0,1],[1,1]]") else null
 
 		private fun parseTrail(obj: JsonObject): Trail? {
 			if (!obj.bool("enabled", true)) return null

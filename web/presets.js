@@ -50,7 +50,7 @@
 		},
 		{
 			id: 'ring', name: '紫环爆', icon: 'ring', category: 'test', style: 'ring_burst',
-			desc: '水平圆环水平扩张，带一圈厚度',
+			desc: '略微倾斜的紫环向外扩张，亮边逐渐转为深紫',
 			json: `{
   "style": "astrorbitsparticle:ring_burst",
   "duration": 3.0,
@@ -60,10 +60,11 @@
     "sprite": "minecraft:spark_0",
     "size": 0.24,
     "color": "#B388FF",
+    "colorByAge": [[0, "#ECDEFF"], [0.36, "#B388FF"], [1, "#6152E6"]],
     "alphaByAge": [[0, 1.0], [0.75, 0.8], [1, 0.0]]
   },
   "visibility": {"requireScene": false, "viewDistance": 128.0},
-  "params": {"planeNormal": [0, 1, 0], "speed": 8.0, "thickness": 0.2}
+  "params": {"planeNormal": [0.24, 1, -0.16], "speed": 8.0, "thickness": 0.28}
 }`,
 		},
 		{
@@ -91,29 +92,31 @@
 }`,
 		},
 		{
-			id: 'spiral', name: '双螺旋', icon: 'spiral', category: 'test', style: 'spiral',
-			desc: '两股粒子绕轴旋转成环，随时间整体上升',
+			id: 'spiral', name: '三股螺旋', icon: 'spiral', category: 'test', style: 'spiral',
+			desc: '三股光带同时上升，半径与相位有随机偏移',
 			json: `{
   "style": "astrorbitsparticle:spiral",
   "duration": 6.0,
-  "emission": {"count": 1000, "lifetime": 5.0, "lifetimeJitter": 0.06},
+  "emission": {"mode": "stream", "count": 1000, "window": [0.0, 5.5], "lifetime": 3.2, "lifetimeJitter": 0.12},
   "physics": {"gravity": 0.0},
   "appearance": {
     "sprite": "minecraft:end_rod",
-    "size": 0.16,
+    "size": 0.19,
     "color": "#8AF0FF",
+    "colorByAge": [[0, "#D5FCFF"], [0.55, "#8AF0FF"], [1, "#906CFF"]],
     "alphaByAge": [[0, 0.0], [0.08, 1.0], [0.75, 0.9], [1, 0.0]]
   },
   "visibility": {"requireScene": false, "viewDistance": 128.0},
   "params": {
     "axis": [0, 1, 0],
-    "radius": 1.8,
-    "angularSpeed": 170.0,
-    "axialSpeed": 1.1,
-    "strands": 2,
-    "phaseJitter": 2.0,
-    "scatter": 0.15,
-    "scatterGrowth": 1.5
+    "radius": 3.6,
+    "radiusJitter": 0.18,
+    "angularSpeed": 155.0,
+    "axialSpeed": 2.6,
+    "strands": 3,
+    "phaseJitter": 32.0,
+    "scatter": 0.9,
+    "scatterGrowth": 1.25
   }
 }`,
 		},
@@ -146,26 +149,29 @@
 		},
 		{
 			id: 'comet', name: '彗星', icon: 'comet', category: 'test', style: 'comet',
-			desc: '主体下坠，100 段尾迹按滞后展开',
+			desc: '亮核斜掠，金色尾迹向后逐渐疏散成紫色尘埃',
 			json: `{
   "style": "astrorbitsparticle:comet",
   "duration": 4.0,
   "emission": {"count": 1, "lifetime": 4.0, "lifetimeJitter": 0.0},
-  "physics": {"gravity": -6.0},
+  "physics": {"gravity": -3.4, "drag": 0.16},
   "appearance": {
     "sprite": "minecraft:glow",
-    "size": 0.3,
+    "size": 0.24,
+    "sizeByAge": [[0, 1.0], [0.55, 0.82], [1, 0.32]],
     "color": "#FFE9A8",
+    "colorByAge": [[0, "#FFF3C4"], [0.3, "#FFBF63"], [1, "#D879E6"]],
     "alphaByAge": [[0, 1.0], [0.85, 1.0], [1, 0.0]]
   },
   "visibility": {"requireScene": false, "viewDistance": 128.0},
   "params": {
-    "velocity": [0, 3, 10],
+    "velocity": [6, 4, 2],
     "headScale": 3.5,
     "headColor": "#FFFFFF",
-    "tailCount": 100,
-    "tailLag": 0.8,
-    "tailSpread": 0.35
+    "tailCount": 156,
+    "tailLag": 1.3,
+    "tailSpread": 0.85,
+    "tailFade": 1.0
   }
 }`,
 		},
@@ -222,23 +228,26 @@
 		},
 		{
 			id: 'rain', name: '雨幕', icon: 'rain', category: 'test', style: 'rain',
-			desc: '20×14×20 体积内循环下落，速度差分层',
+			desc: '雨滴从原点上方落下，保持大小和透明度，碰地溅开',
 			json: `{
   "style": "astrorbitsparticle:rain",
-  "duration": 15.0,
-  "emission": {"count": 800, "lifetime": 15.0, "lifetimeJitter": 0.0},
+  "duration": 12.0,
+  "emission": {"mode": "stream", "count": 1350, "window": [0.0, 12.0], "lifetime": 1.7, "lifetimeJitter": 0.1},
   "physics": {"gravity": 0.0},
   "appearance": {
-    "sprite": "minecraft:splash_0",
-    "size": 0.14,
-    "color": "#8FB8FF",
-    "alphaByAge": [[0, 0.0], [0.05, 0.55], [0.95, 0.55], [1, 0.0]]
+    "sprite": "minecraft:drip_fall",
+    "size": 0.24,
+    "color": "#AED6FF",
+    "alphaByAge": [[0, 0.8], [1, 0.8]],
+    "blend": "alpha"
   },
   "visibility": {"requireScene": false, "viewDistance": 128.0},
   "params": {
     "direction": [0.12, -1, 0.0],
-    "speedRange": [14.0, 22.0],
-    "area": [20, 14, 20]
+    "speedRange": [10.0, 16.0],
+    "area": [20, 5, 20],
+    "heightOffset": 7,
+    "wrap": false
   }
 }`,
 		},
@@ -269,29 +278,32 @@
 }`,
 		},
 		{
-			id: 'show-double-helix', name: '旋转光环', icon: 'spiral', category: 'show', style: 'spiral',
-			desc: '四股粒子在圆环上错相旋转并上升，带轨迹',
+			id: 'show-double-helix', name: '盘旋光柱', icon: 'spiral', category: 'show', style: 'spiral',
+			desc: '四股光带错相绕柱上升，带细碎轨迹',
 			json: `{
   "style": "astrorbitsparticle:spiral",
   "duration": 8.0,
   "loop": true,
-  "emission": {"mode": "stream", "count": 1200, "window": [0.0, 6.0], "lifetime": 3.0, "lifetimeJitter": 0.1},
+  "emission": {"mode": "stream", "count": 1200, "window": [0.0, 8.0], "lifetime": 3.0, "lifetimeJitter": 0.14},
   "physics": {"gravity": 0.0},
   "appearance": {
     "sprite": "minecraft:end_rod",
     "size": 0.18,
     "color": "#66E0FF",
+    "colorByAge": [[0, "#CBFDFF"], [0.5, "#66E0FF"], [1, "#A980FF"]],
     "alphaByAge": [[0, 0.0], [0.1, 1.0], [0.8, 0.9], [1, 0.0]]
   },
   "trail": {"mode": "time", "interval": 0.05, "cap": 6, "sizeScale": 0.75, "alphaScale": 0.6},
   "visibility": {"requireScene": false, "viewDistance": 128.0},
   "params": {
     "axis": [0, 1, 0],
-    "radius": "2.2*(1-0.35*u)",
+    "radius": "4.2*(1-0.18*u)",
+    "radiusJitter": 0.14,
     "angularSpeed": 150.0,
-    "axialSpeed": 1.6,
+    "axialSpeed": 2.8,
     "strands": 4,
-    "phaseJitter": 3.0
+    "phaseJitter": 25.0,
+    "scatter": 1.0
   }
 }`,
 		},
@@ -302,17 +314,18 @@
   "style": "astrorbitsparticle:rain",
   "duration": 20.0,
   "loop": true,
-  "emission": {"mode": "stream", "count": 700, "window": [0.0, 20.0], "lifetime": 4.0, "lifetimeJitter": 0.1},
-  "physics": {"gravity": -4.0},
+  "emission": {"mode": "stream", "count": 1600, "window": [0.0, 20.0], "lifetime": 1.8, "lifetimeJitter": 0.1},
+  "physics": {"gravity": 0.0},
   "appearance": {
-    "sprite": "minecraft:splash_0",
-    "size": 0.16,
-    "color": "#8FB8FF",
-    "alphaByAge": [[0, 0.0], [0.06, 0.7], [0.94, 0.7], [1, 0.0]]
+    "sprite": "minecraft:drip_fall",
+    "size": 0.24,
+    "color": "#AED6FF",
+    "alphaByAge": [[0, 0.78], [1, 0.78]],
+    "blend": "alpha"
   },
-  "splash": {"enabled": true, "color": "#BBD8FF", "count": 1, "size": 0.18, "speed": 1.2, "life": 0.55},
+  "splash": {"enabled": true, "color": "#BBD8FF", "count": 1, "size": 0.18, "speed": 1.2, "life": 0.36},
   "visibility": {"requireScene": false, "viewDistance": 128.0},
-  "params": {"direction": [0.15, -1, 0.0], "speedRange": [10.0, 16.0], "area": [24, 12, 24], "wrap": true}
+  "params": {"direction": [0.15, -1, 0.0], "speedRange": [10.0, 16.0], "area": [24, 6, 24], "heightOffset": 8, "wrap": false}
 }`,
 		},
 		{

@@ -624,48 +624,48 @@ object ServerEffects {
 	private const val EXAMPLE_SPIRAL = """{
   "style": "astrorbitsparticle:spiral",
   "duration": 6.0,
-  "emission": {"count": 1200, "lifetime": 5.0, "lifetimeJitter": 0.06},
+  "emission": {"mode": "stream", "count": 1200, "window": [0.0, 5.5], "lifetime": 3.2, "lifetimeJitter": 0.12},
   "physics": {"gravity": 0.0},
   "appearance": {
     "sprite": "minecraft:end_rod",
-    "size": 0.16,
+    "size": 0.19,
     "color": "#8AF0FF",
+    "colorByAge": [[0, "#D5FCFF"], [0.55, "#8AF0FF"], [1, "#906CFF"]],
     "alphaByAge": [[0, 0.0], [0.08, 1.0], [0.75, 0.9], [1, 0.0]]
   },
   "params": {
     "axis": [0, 1, 0],
-    "radius": 1.8,
-    "angularSpeed": 170.0,
-    "axialSpeed": 1.1,
-    "strands": 2,
-    "phase": 0.0,
-    "phaseJitter": 2.0,
-    "scatter": 0.15,
-    "scatterGrowth": 1.5
+    "radius": 3.6,
+    "radiusJitter": 0.18,
+    "angularSpeed": 155.0,
+    "axialSpeed": 2.6,
+    "strands": 3,
+    "phaseJitter": 32.0,
+    "scatter": 0.9,
+    "scatterGrowth": 1.25
   }
 }
 """
 
 	private const val EXAMPLE_RAIN = """{
   "style": "astrorbitsparticle:rain",
-  "duration": 900.0,
+  "duration": 20.0,
   "loop": true,
-  "emission": {"count": 1200, "lifetime": 900.0, "lifetimeJitter": 0.0},
+  "emission": {"mode": "stream", "count": 1600, "window": [0.0, 20.0], "lifetime": 1.8, "lifetimeJitter": 0.1},
   "physics": {"gravity": 0.0},
   "appearance": {
-    "sprite": "minecraft:splash_0",
-    "size": 0.14,
-    "color": "#8FB8FF",
-    "alphaByAge": [[0, 0.0], [0.05, 0.55], [0.95, 0.55], [1, 0.0]],
-    "stretch": 0.7,
+    "sprite": "minecraft:drip_fall",
+    "size": 0.24,
+    "color": "#AED6FF",
+    "alphaByAge": [[0, 0.78], [1, 0.78]],
     "blend": "alpha"
   },
   "params": {
     "direction": [0.12, -1, 0.0],
-    "speedRange": [14.0, 22.0],
-    "area": [26, 18, 26],
-    "streakLength": 0.7,
-    "trailCount": 0
+    "speedRange": [10.0, 16.0],
+    "area": [24, 6, 24],
+    "heightOffset": 8,
+    "wrap": false
   }
 }
 """

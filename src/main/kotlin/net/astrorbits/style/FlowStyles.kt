@@ -81,14 +81,14 @@ object Spiral : ParticleStyle {
 		id, "螺旋",
 		params = listOf(
 			vecSpec("axis", 0f, 1f, 0f, "螺旋轴"),
-			numSpec("radius", 1.6f, "旋转半径（块），可写含 t 的表达式", "0..32", 0f, 32f),
-			numSpec("radiusJitter", 0.04f, "半径随机抖动比例", "0..1", 0f, 1f),
+			numSpec("radius", 3.2f, "旋转半径（块），可写含 t 的表达式", "0..32", 0f, 32f),
+			numSpec("radiusJitter", 0.16f, "半径随机抖动比例", "0..1", 0f, 1f),
 			numSpec("angularSpeed", 180f, "角速度（度/秒），可写表达式，负值反向旋转"),
-			numSpec("axialSpeed", 0.9f, "轴向速度（块/秒），可写表达式"),
+			numSpec("axialSpeed", 2.4f, "轴向速度（块/秒），按粒子出生后的时间积分"),
 			numSpec("phase", 0f, "全局初相位（度）"),
-			numSpec("phaseJitter", 6f, "每粒子相位抖动（度）", "0..90", 0f, 90f),
+			numSpec("phaseJitter", 28f, "每粒子相位抖动（度）", "0..90", 0f, 90f),
 			intSpec("strands", 1, "螺旋股数，2 即双螺旋", "1..16", 1f, 16f),
-			numSpec("scatter", 0f, "径向随机扩散速度（块/秒）", "0..16", 0f, 16f),
+			numSpec("scatter", 0.6f, "随机扩散距离（块），在特效时长处达到该值", "0..16", 0f, 16f),
 			numSpec("scatterGrowth", 1f, "扩散随年龄的指数", "0..4", 0f, 4f),
 		),
 	)
@@ -125,8 +125,6 @@ object Spiral : ParticleStyle {
 		val (e1, e2) = StyleMath.orthoBasis(axis)
 		val scatterDir = FloatArray(3)
 		val radiusBase = params.radius.at(age)
-		val axial = params.axial.at(age)
-		val angular = params.angular.at(age) * DEG
 
 		for (i in 0 until effect.count) {
 			val life = EmissionMath.lifetime(effect.emission, seed, i)
@@ -137,6 +135,7 @@ object Spiral : ParticleStyle {
 			val baseAngle = (params.phase + 360f * strand / params.strands +
 				params.phaseJitter * (HashRandom.unit(seed, Streams.PHASE, i) - 0.5f)) * DEG
 			val angle = baseAngle + params.angular.at(local) * DEG
+			val axial = params.axial.at(local)
 			val radius = radiusBase * (1f + params.radiusJitter * HashRandom.signed(seed, Streams.RADIUS, i))
 			val x = e1.x * cos(angle.toDouble()) * radius + e2.x * sin(angle.toDouble()) * radius
 			val y = e1.y * cos(angle.toDouble()) * radius + e2.y * sin(angle.toDouble()) * radius
@@ -258,10 +257,10 @@ object Comet : ParticleStyle {
 			numSpec("headScale", 3f, "主体尺寸相对 appearance.size 的倍数", "0.1..16", 0.1f, 16f),
 			colorSpec("headColor", "主体颜色，缺省用 appearance.color"),
 			intSpec("tailCount", 90, "尾迹粒子数，总粒子数为 1 加该值", "0..1024", 0f, 1024f),
-			numSpec("tailLag", 0.9f, "尾迹最长滞后时间（秒）", "0.01..16", 0.01f, 16f),
-			numSpec("tailSpread", 0.4f, "最大扩散半径（块）", "0..16", 0f, 16f),
+			numSpec("tailLag", 1.2f, "尾迹最长滞后时间（秒）", "0.01..16", 0.01f, 16f),
+			numSpec("tailSpread", 0.65f, "尘埃最大扩散半径（块）", "0..16", 0f, 16f),
 			numSpec("tailSpreadGrowth", 1.6f, "扩散随滞后的指数", "0..4", 0f, 4f),
-			numSpec("tailWobble", 0.06f, "尾迹低频抖动幅度（块）", "0..4", 0f, 4f),
+			numSpec("tailWobble", 0.12f, "尾端低频摆动幅度（块）", "0..4", 0f, 4f),
 			numSpec("tailFade", 1.4f, "尾部亮度衰减指数", "0..8", 0f, 8f),
 		),
 	)
@@ -312,28 +311,29 @@ object Comet : ParticleStyle {
 		StyleSupport.emit(effect, seed, 0, age, u, pos[0], pos[1], pos[2], out, params.headScale, 1f, params.headColor)
 
 		for (j in 1..params.tailCount) {
-			val tau = params.tailLag * j / params.tailCount
+			val slot = (j - 0.5f) / params.tailCount
+			val ratio = slot * (0.45f + 0.55f * slot)
+			val tau = params.tailLag * ratio
 			val past = age - tau
-			if (past <= 0f) continue
+			if (past <= 0f) break
 			StyleMath.posInto(
 				pos, origin.x.toFloat(), origin.y.toFloat(), origin.z.toFloat(),
 				params.velocity.x.toFloat(), params.velocity.y.toFloat(), params.velocity.z.toFloat(),
 				effect.physics.gravity, effect.physics.drag, effect.physics.wind, past,
 			)
-			val ratio = tau / params.tailLag
 			val spread = params.tailSpread * Math.pow(ratio.toDouble(), params.tailSpreadGrowth.toDouble()).toFloat()
 			StyleMath.sphereInto(dir, seed, j)
 			val phase0 = HashRandom.unit(seed, Streams.PHASE, j, 0) * 2.0 * PI
 			val phase1 = HashRandom.unit(seed, Streams.PHASE, j, 1) * 2.0 * PI
 			val phase2 = HashRandom.unit(seed, Streams.PHASE, j, 2) * 2.0 * PI
-			val wobble = params.tailWobble
+			val wobble = params.tailWobble * ratio
 			val alpha = Math.pow((1.0 - ratio).coerceAtLeast(0.0), params.tailFade.toDouble()).toFloat()
 			StyleSupport.emit(
-				effect, seed, j, age, 0.35f,
-				pos[0] + dir[0] * spread + (wobble * sin(3.1 * age + phase0)).toFloat(),
-				pos[1] + dir[1] * spread + (wobble * sin(2.7 * age + phase1)).toFloat(),
-				pos[2] + dir[2] * spread + (wobble * sin(3.7 * age + phase2)).toFloat(),
-				out, 1f, alpha,
+				effect, seed, j, age, ratio,
+				pos[0] + dir[0] * spread + (wobble * sin(3.1 * past + phase0)).toFloat(),
+				pos[1] + dir[1] * spread + (wobble * sin(2.7 * past + phase1)).toFloat(),
+				pos[2] + dir[2] * spread + (wobble * sin(3.7 * past + phase2)).toFloat(),
+				out, 1f - 0.55f * ratio, alpha,
 			)
 		}
 	}

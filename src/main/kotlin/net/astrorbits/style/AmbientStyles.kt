@@ -131,6 +131,7 @@ object Rain : ParticleStyle {
 			vecSpec("direction", 0.12f, -1f, 0f, "下落方向，内部归一化"),
 			numbersSpec("speedRange", floatArrayOf(14f, 22f), "速度区间 [最小, 最大]（块/秒），差速来源"),
 			vecSpec("area", 26f, 18f, 26f, "降雨体积（块）"),
+			numSpec("heightOffset", 0f, "雨区中心相对于特效原点的高度（块）", "-128..128", -128f, 128f),
 			numSpec("streakLength", 0.8f, "保留未使用；拖尾用 appearance.stretch", "0..10", 0f, 10f),
 			intSpec("trailCount", 0, "每条雨丝额外挂的尾迹粒子数", "0..16", 0f, 16f),
 			numSpec("trailSpread", 0.08f, "尾迹逐段横向扩散（块）", "0..4", 0f, 4f),
@@ -143,6 +144,7 @@ object Rain : ParticleStyle {
 		val speedMin: Float,
 		val speedMax: Float,
 		val area: Vec3,
+		val heightOffset: Float,
 		val streakLength: Float,
 		val trailCount: Int,
 		val trailSpread: Float,
@@ -158,6 +160,7 @@ object Rain : ParticleStyle {
 			speedMin = minOf(min, max),
 			speedMax = maxOf(min, max),
 			area = binder.vec3("area"),
+			heightOffset = binder.number("heightOffset"),
 			streakLength = binder.number("streakLength"),
 			trailCount = binder.int("trailCount"),
 			trailSpread = binder.number("trailSpread"),
@@ -171,6 +174,7 @@ object Rain : ParticleStyle {
 		val areaX = params.area.x.toFloat()
 		val areaY = params.area.y.toFloat()
 		val areaZ = params.area.z.toFloat()
+		val originY = origin.y.toFloat() + params.heightOffset
 		val perDrop = 1 + params.trailCount
 		val pos = FloatArray(3)
 
@@ -182,7 +186,7 @@ object Rain : ParticleStyle {
 			val speed = params.speedMin + (params.speedMax - params.speedMin) * HashRandom.unit(seed, Streams.SPEED, drop)
 			// 在体积内取随机起点，再按各自存活时间积分；wrap 让雨幕持续循环。
 			val baseX = origin.x.toFloat() + (HashRandom.unit(seed, Streams.JITTER, drop, 100) - 0.5f) * areaX
-			val baseY = origin.y.toFloat() + (HashRandom.unit(seed, Streams.JITTER, drop, 101) - 0.5f) * areaY
+			val baseY = originY + (HashRandom.unit(seed, Streams.JITTER, drop, 101) - 0.5f) * areaY
 			val baseZ = origin.z.toFloat() + (HashRandom.unit(seed, Streams.JITTER, drop, 102) - 0.5f) * areaZ
 			StyleMath.posInto(
 				pos, baseX, baseY, baseZ,
@@ -194,7 +198,7 @@ object Rain : ParticleStyle {
 			var z = pos[2]
 			if (params.wrap) {
 				x = wrap(x, origin.x.toFloat(), areaX)
-				y = wrap(y, origin.y.toFloat(), areaY)
+				y = wrap(y, originY, areaY)
 				z = wrap(z, origin.z.toFloat(), areaZ)
 			}
 

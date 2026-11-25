@@ -565,6 +565,17 @@ const SCRIPT = `(async () => {
 	const rainDef = S.state.def;
 	check('rain has no stretch', !rainDef.appearance.stretch, rainDef.appearance.stretch);
 	check('rain splash is single', rainDef.splash && rainDef.splash.count === 1, rainDef.splash && rainDef.splash.count);
+	const Fx = window.APEffect;
+	const basicRain = Fx.parseDefinition({ style: 'astrorbitsparticle:rain' });
+	const basicRainAppearance = Fx.bind(basicRain).bound.appearance;
+	check('rain defaults to constant size and opacity with collisions', !!basicRain.splash
+		&& basicRainAppearance.sizeByAge.at(1) === 1 && basicRainAppearance.alphaByAge.at(1) === 1);
+	const customRain = Fx.parseDefinition({ style: 'astrorbitsparticle:rain', splash: { enabled: false },
+		appearance: { sizeByAge: [[0, 1], [1, 0]], alphaByAge: [[0, 1], [0.7, 1], [1, 0]] } });
+	const exportedRain = Fx.parseDefinition(Fx.minimalDefinition(customRain));
+	check('rain export preserves disabled collision and custom fade', !exportedRain.splash
+		&& Fx.bind(exportedRain).bound.appearance.alphaByAge.at(1) === 0
+		&& Fx.bind(exportedRain).bound.appearance.sizeByAge.at(1) === 0);
 	rainDef.appearance.stretch = 0.12;
 	S.commit();
 	await frame();
@@ -583,18 +594,26 @@ const SCRIPT = `(async () => {
 	const rainTemplate2 = window.APPresets.PRESETS.find((p) => p.id === 'show-impact-rain');
 	S.applyPreset(rainTemplate2, true);
 	await frame();
-	const splashPlayback = S.state.playback;
-	splashPlayback.resetSplash();
-	let events = 0;
+	const splashPlayback = new Fx.Playback(S.state.bound, S.state.seed, [0, 0, 0], { groundY: 0 });
+	const collided = new Set();
+	let duplicate = false;
+	let belowGround = false;
 	for (let step = 0; step < 400; step++) {
 		const age = step * 0.05;
-		const before = splashPlayback.splashSerial;
+		const before = splashPlayback.splashHiddenUntil.slice();
 		splashPlayback.tickSplash(age);
-		if (splashPlayback.splashSerial > before) events++;
+		for (let id = 0; id < before.length; id++) {
+			if (before[id] === splashPlayback.splashHiddenUntil[id]) continue;
+			if (collided.has(id)) duplicate = true;
+			collided.add(id);
+		}
+		const visible = splashPlayback.sample(age, false);
+		if (visible.y.subarray(0, visible.count).some((y) => y < 0)) belowGround = true;
 	}
-	const births = splashPlayback.sample(10).count;
-	check('one splash per drop life', events > 0 && events < births * 4,
-		events + ' events / ' + births + ' alive');
+	check('one splash per drop life', collided.size > 0 && !duplicate, collided.size + ' collided drops');
+	check('ground collision hides rain immediately', !belowGround);
+	splashPlayback.resetSplash();
+	check('rewinding rain clears collision history', splashPlayback.splashHiddenUntil.every((age) => age < 0));
 
 	// 循环雨的发射应覆盖整圈，边界前后粒子数稳定
 	const rainTemplate = window.APPresets.PRESETS.find((p) => p.id === 'show-impact-rain');
