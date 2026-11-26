@@ -87,7 +87,7 @@ val COMMON_SCHEMA: StyleSchema = StyleSchema(
 		boolSpec("loop", false, "是否循环播放：每个周期重新发射，粒子按寿命自然结束"),
 		textSpec("orientation", "world", "特效朝向：world 固定世界坐标；view 把局部 +Z 对齐触发时的视线方向"),
 		boolSpec("reverse", false, "反向播放：按 duration - age 采样；与 loop 同时启用时先按 duration 取模"),
-		textSpec("subEffects", "", "子效果列表：{trigger: end|impact|particle_end, id: 定义 id} 引用其它定义，或 {trigger, effect: {完整定义}} 内联嵌套；同一触发时机可写多条，最多 8 条，内联最多 4 层"),
+		textSpec("subEffects", "", "按触发时机引用或内联子效果，内联最多 4 层"),
 		textSpec("emission.mode", "burst", "发射方式：burst 同时出生、stream 在窗口内均匀出生、random 随机出生"),
 		intSpec("emission.count", 200, "粒子总数", "1..8192", 1f, 8192f),
 		numbersSpec("emission.window", floatArrayOf(0f, 0f), "发射窗口 [开始, 结束]（秒）"),

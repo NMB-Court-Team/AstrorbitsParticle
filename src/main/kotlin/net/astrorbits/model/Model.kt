@@ -236,7 +236,6 @@ data class EffectDefinition(
 	companion object {
 		const val MAX_COUNT = 8192
 		const val MAX_DURATION = 3600f
-		const val MAX_SUB_EFFECTS = 8
 		/** 内联嵌套的最大层数。 */
 		const val MAX_NESTING = 4
 
@@ -306,7 +305,7 @@ data class EffectDefinition(
 				?.takeIf { it.isNotEmpty() }
 				?.let { Identifier.tryParse(it) }
 				?.let { links += SubEffectLink(SubEffectTrigger.parse(obj.string("subEffectTrigger", "end")), reference = it) }
-			return links.take(MAX_SUB_EFFECTS)
+			return links
 		}
 
 		private fun parseEmission(obj: JsonObject, duration: Float): Emission {

@@ -1858,7 +1858,7 @@
 					title: '按当前样式新建一个空白效果，存进库并挂成子效果',
 					onclick: () => createSubEffect(),
 				}, '新建并挂上'),
-				h('span', { class: 'sub-note', style: 'margin:0' }, '最多 8 条，同一触发时机可以有多条。'));
+				h('span', { class: 'sub-note', style: 'margin:0' }, '同一触发时机可以有多条。'));
 			body.append(header);
 
 			// 命名预设：点一下内联一份现成定义，之后照常逐项调
