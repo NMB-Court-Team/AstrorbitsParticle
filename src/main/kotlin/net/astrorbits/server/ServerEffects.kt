@@ -197,6 +197,11 @@ object ServerEffects {
 			"[effect] spawned {} id={} depth={} scene={} origin={}",
 			definition.style, id, depth, scene?.id ?: "-", origin,
 		)
+		if (depth < MAX_SUB_DEPTH) {
+			for (child in resolveLinks(definition, SubEffectTrigger.START)) {
+				play(child, level, origin, scale, depth = depth + 1, direction = direction, context = context)
+			}
+		}
 		return effect
 	}
 
@@ -226,11 +231,10 @@ object ServerEffects {
 	private fun contextHash(context: SpawnContext): Int =
 		context.velocity.hashCode() * 31 + context.normal.hashCode()
 
-	/** 把某个触发时机的链接解析成可播放的定义：内联直接用，引用式查定义表。 */
 	private fun resolveLinks(definition: EffectDefinition, trigger: SubEffectTrigger): List<EffectDefinition> =
 		definition.subEffectLinks(trigger).mapNotNull { link ->
-			// 内联的 end / impact 由客户端本地生成（省一次往返）；particle_end 还需要服务端算死亡时刻
-			if (link.inline != null && trigger != SubEffectTrigger.PARTICLE_END) return@mapNotNull null
+			// 内联碰撞已由报告碰撞的客户端生成。
+			if (link.inline != null && trigger == SubEffectTrigger.IMPACT) return@mapNotNull null
 			link.inline ?: link.reference?.let(definitions::get)
 		}
 

@@ -9,8 +9,8 @@ import net.minecraft.network.codec.StreamDecoder
 import net.minecraft.network.codec.StreamEncoder
 import net.minecraft.network.protocol.common.custom.CustomPacketPayload
 
-/** 协议版本；改动包结构时递增，客户端在连接建立时与服务端比对。 */
-const val PROTOCOL_VERSION = 6
+/** 包结构或接收端必须识别的定义语义发生变化时递增。 */
+const val PROTOCOL_VERSION = 7
 
 /** 随机算法版本；改动 [net.astrorbits.math.HashRandom] 或流的取用顺序时递增。 */
 const val RNG_VERSION = 1

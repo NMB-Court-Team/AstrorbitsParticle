@@ -115,9 +115,8 @@ data class Splash(
 	val colorByAge: JsonElement? = null,
 )
 
-/** 子特效触发方式：定义结束、单个粒子消失，或客户端报告粒子碰撞。 */
 enum class SubEffectTrigger {
-	END, IMPACT, PARTICLE_END;
+	END, IMPACT, PARTICLE_END, START;
 
 	companion object {
 		fun parse(raw: String): SubEffectTrigger {

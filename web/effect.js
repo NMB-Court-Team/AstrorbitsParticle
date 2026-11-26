@@ -244,7 +244,7 @@
 		if (Array.isArray(obj.subEffects)) {
 			for (const entry of obj.subEffects) {
 				if (!entry) continue;
-				const trigger = enumOf(String(entry.trigger ?? 'end'), ['end', 'impact', 'particle_end'], 'end');
+				const trigger = enumOf(String(entry.trigger ?? 'end'), ['start', 'end', 'impact', 'particle_end'], 'end');
 				if (typeof entry.preset === 'string' && entry.preset) {
 					const preset = SUB_EFFECT_PRESETS[entry.preset.toLowerCase()];
 					if (!preset || depth >= MAX_NESTING) continue;
@@ -266,7 +266,7 @@
 		// 单数写法仍按一条处理
 		if (typeof obj.subEffect === 'string' && obj.subEffect) {
 			subEffects.push({
-				trigger: enumOf(str(obj, 'subEffectTrigger', 'end'), ['end', 'impact', 'particle_end'], 'end'),
+				trigger: enumOf(str(obj, 'subEffectTrigger', 'end'), ['start', 'end', 'impact', 'particle_end'], 'end'),
 				id: obj.subEffect,
 			});
 		}
