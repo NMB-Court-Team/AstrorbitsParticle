@@ -634,20 +634,55 @@ const SCRIPT = `(async () => {
 	let belowGround = false;
 	for (let step = 0; step < 400; step++) {
 		const age = step * 0.05;
-		const before = splashPlayback.splashHiddenUntil.slice();
+		const before = splashPlayback.splashSerial;
 		splashPlayback.tickSplash(age);
-		for (let id = 0; id < before.length; id++) {
-			if (before[id] === splashPlayback.splashHiddenUntil[id]) continue;
-			if (collided.has(id)) duplicate = true;
-			collided.add(id);
+		let newContacts = 0;
+		for (const [cycle, passes] of splashPlayback.landedPasses) {
+			for (const key of passes.keys()) {
+				const contact = cycle + ':' + key;
+				if (!collided.has(contact)) { collided.add(contact); newContacts++; }
+			}
 		}
+		if (splashPlayback.splashSerial - before !== newContacts) duplicate = true;
 		const visible = splashPlayback.sample(age, false);
 		if (visible.y.subarray(0, visible.count).some((y) => y < 0)) belowGround = true;
 	}
 	check('one splash per drop life', collided.size > 0 && !duplicate, collided.size + ' collided drops');
 	check('ground collision hides rain immediately', !belowGround);
 	splashPlayback.resetSplash();
-	check('rewinding rain clears collision history', splashPlayback.splashHiddenUntil.every((age) => age < 0));
+	check('rewinding rain clears collision history', splashPlayback.landedPasses.size === 0);
+
+	for (const mode of ['time', 'distance', 'spawn']) {
+		const wrapped = Fx.parseDefinition({ style: 'astrorbitsparticle:rain', duration: 900, loop: true,
+			emission: { count: 1, lifetime: 900, lifetimeJitter: 0 }, physics: { gravity: 0 },
+			params: { direction: [0, -1, 0], area: [0, 8, 0], heightOffset: 5, speedRange: [8, 8], wrap: true },
+			trail: { mode, interval: 0.05, lag: 0.3, distance: 0.16, cap: 8, life: 0.5, gravity: -4, inherit: 1 } });
+		const playback = new Fx.Playback(Fx.bind(wrapped).bound, '12345', [0, 0, 0], { groundY: 3 });
+		let showsTrail = false;
+		let drawsAfterContact = false;
+		let laterSplashes = 0;
+		for (let step = 1; step <= 160; step++) {
+			const age = step * 0.05;
+			const before = playback.splashSerial;
+			playback.tickSplash(age);
+			const particles = playback.sample(age, true);
+			if (particles.count > 1) showsTrail = true;
+			if (playback.splashSerial !== before) {
+				if (particles.count > 0) drawsAfterContact = true;
+				if (age >= 4) laterSplashes++;
+			}
+		}
+		check(mode + ' rain keeps splashing across wraps', laterSplashes >= 3, laterSplashes);
+		check(mode + ' rain drops the trail on contact', showsTrail && !drawsAfterContact);
+	}
+	const overlapping = Fx.parseDefinition({ style: 'astrorbitsparticle:rain', duration: 0.45, loop: true,
+		emission: { count: 1, lifetime: 1.2, lifetimeJitter: 0 }, physics: { gravity: 0 },
+		params: { direction: [0, -1, 0], area: [0, 0, 0], heightOffset: 1, speedRange: [10, 10], wrap: false } });
+	const overlapPlayback = new Fx.Playback(Fx.bind(overlapping).bound, '12345', [0, 0, 0], { groundY: 0 });
+	for (let step = 1; step <= 60; step++) overlapPlayback.tickSplash(step * 0.05);
+	check('overlapping emission cycles collide independently', overlapPlayback.splashSerial === 7, overlapPlayback.splashSerial);
+	const manyLinks = Fx.parseDefinition({ subEffects: Array.from({ length: 12 }, (_, i) => ({ trigger: 'end', id: 'demo:child_' + i })) });
+	check('sub-effect definitions preserve more than eight links', Fx.minimalDefinition(manyLinks).subEffects.length === 12);
 
 	// 循环雨的发射应覆盖整圈，边界前后粒子数稳定
 	const rainTemplate = window.APPresets.PRESETS.find((p) => p.id === 'show-impact-rain');

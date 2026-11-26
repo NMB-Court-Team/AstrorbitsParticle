@@ -621,12 +621,12 @@
 				this.trailAlphaMul[segment] = alpha;
 			}
 
-			this.buffer = new C.ParticleBuffer();
-			this.cycle = new C.ParticleBuffer();
-			this.trailScratch = new C.ParticleBuffer();
-			this.trailCycle = new C.ParticleBuffer();
-			this.splashSample = new C.ParticleBuffer();
-			this.splashCycle = new C.ParticleBuffer();
+			this.buffer = new C.ParticleBuffer(!!bound.splash);
+			this.cycle = new C.ParticleBuffer(!!bound.splash);
+			this.trailScratch = new C.ParticleBuffer(!!bound.splash);
+			this.trailCycle = new C.ParticleBuffer(!!bound.splash);
+			this.splashSample = new C.ParticleBuffer(!!bound.splash);
+			this.splashCycle = new C.ParticleBuffer(!!bound.splash);
 			this.keepFlags = new Uint8Array(0);
 			this.birthKeep = new Uint8Array(0);
 			this.trailOffset = [0, 0, 0];
@@ -651,9 +651,9 @@
 				this.splashVZ = new Float32Array(MAX_SPLASH_PARTICLES);
 				this.splashSpawn = new Float32Array(MAX_SPLASH_PARTICLES);
 				this.splashActive = new Uint8Array(MAX_SPLASH_PARTICLES);
-				this.splashInside = new Uint8Array(bound.count);
-				this.splashHiddenUntil = new Float32Array(bound.count).fill(-1);
-				this.maxLifetime = bound.emission.lifetime * (1 + Math.abs(bound.emission.lifetimeJitter));
+				this.landedPasses = new Map();
+				this.collisionHistory = !bound.trail ? 0 : bound.trail.mode === 'time' ? bound.trail.cap * bound.trail.interval
+					: bound.trail.mode === 'distance' ? bound.trail.lag : bound.trail.spawnLife;
 				this.splashCursor = 0;
 				this.splashSerial = 0;
 			}
@@ -706,8 +706,7 @@
 		resetSplash() {
 			if (!this.bound.splash) return;
 			this.splashActive.fill(0);
-			this.splashInside.fill(0);
-			this.splashHiddenUntil.fill(-1);
+			this.landedPasses.clear();
 			this.splashCursor = 0;
 			this.splashSerial = 0;
 		}
@@ -727,6 +726,7 @@
 				const wrapped = scaled % duration;
 				out.reset(this.sourceMaxParticles);
 				this.bound.style.sample(this.bound, this.origin, this.rand, wrapped < 0 ? wrapped + duration : wrapped, out);
+				if (out.trackPasses) out.cycles.fill(Math.floor(scaled / duration), 0, out.count);
 				return;
 			}
 			const cycleIndex = Math.floor(scaled / duration);
@@ -736,6 +736,7 @@
 			for (let back = backMax; back >= 0; back--) {
 				cycle.reset(this.sourcePerCycle);
 				this.bound.style.sample(this.bound, this.origin, this.rand, phase + back * duration, cycle);
+				if (cycle.trackPasses) cycle.cycles.fill(cycleIndex - back, 0, cycle.count);
 				out.append(cycle);
 			}
 		}
@@ -752,6 +753,7 @@
 					const sampleAge = scaled - cycleIndex * duration;
 					cycle.reset(this.sourcePerCycle);
 					this.bound.style.sample(this.bound, this.origin, this.rand, sampleAge, cycle);
+					if (cycle.trackPasses) cycle.cycles.fill(cycleIndex, 0, cycle.count);
 					this.retainBirths(cycle, cycleIndex === this.stopCycle ? this.stopPhase : Infinity);
 					out.append(cycle);
 					cycleIndex--;
@@ -762,6 +764,7 @@
 			cycle.reset(this.sourcePerCycle);
 			this.bound.style.sample(this.bound, this.origin, this.rand, sampleAge, cycle);
 			const cutoff = def.loop ? this.stopPhase : (this.playScale >= 0 ? this.stopPhase : Infinity);
+			if (cycle.trackPasses && def.loop) cycle.cycles.fill(Math.floor(this.stopScaled / duration), 0, cycle.count);
 			this.retainBirths(cycle, cutoff);
 			out.append(cycle);
 		}
@@ -774,46 +777,26 @@
 				const index = id >= 0 && id < this.bound.count ? id : 0;
 				this.birthKeep[i] = birthAge(this.bound, this.rand, index) <= cutoff + 1e-4 ? 1 : 0;
 			}
-			const keep = this.birthKeep;
-			let write = 0;
-			for (let i = 0; i < hist.count; i++) {
-				if (!keep[i]) continue;
-				if (write !== i) {
-					hist.x[write] = hist.x[i]; hist.y[write] = hist.y[i]; hist.z[write] = hist.z[i];
-					hist.size[write] = hist.size[i]; hist.alpha[write] = hist.alpha[i];
-					hist.argb[write] = hist.argb[i]; hist.ids[write] = hist.ids[i];
-				}
-				write++;
-			}
-			hist.count = write;
+			hist.retain(this.birthKeep);
 		}
 
-		/** 已落地的雨滴源粒子不再绘制；轨迹仍按历史事件生成。 */
-		hideCollided(out, age) {
-			if (!this.splashHiddenUntil) return;
+		passKey(out, slot) {
+			return out.ids[slot] * 4294967296 + (out.passes[slot] >>> 0);
+		}
+
+		hideCollided(out) {
+			if (!out.trackPasses || !this.landedPasses?.size) return;
 			if (this.keepFlags.length < out.count) this.keepFlags = new Uint8Array(Math.max(out.count, this.keepFlags.length * 2));
 			for (let i = 0; i < out.count; i++) {
-				const id = out.ids[i];
-				this.keepFlags[i] = id >= 0 && id < this.splashHiddenUntil.length && age < this.splashHiddenUntil[id] ? 0 : 1;
+				this.keepFlags[i] = this.landedPasses.get(out.cycles[i])?.has(this.passKey(out, i)) ? 0 : 1;
 			}
-			const keep = this.keepFlags;
-			let write = 0;
-			for (let i = 0; i < out.count; i++) {
-				if (!keep[i]) continue;
-				if (write !== i) {
-					out.x[write] = out.x[i]; out.y[write] = out.y[i]; out.z[write] = out.z[i];
-					out.size[write] = out.size[i]; out.alpha[write] = out.alpha[i];
-					out.argb[write] = out.argb[i]; out.ids[write] = out.ids[i];
-				}
-				write++;
-			}
-			out.count = write;
+			out.retain(this.keepFlags);
 		}
 
 		sample(age, withTrail) {
 			if (this.stopped) this.sampleStoppedInto(this.buffer, this.cycle, age);
 			else this.sampleRawInto(this.buffer, this.cycle, age);
-			this.hideCollided(this.buffer, age);
+			this.hideCollided(this.buffer);
 			if (withTrail !== false) this.appendTrails(this.buffer, age);
 			if (this.rotates) this.rotate(this.buffer);
 			return this.buffer;
@@ -848,6 +831,10 @@
 					srcX: new Float32Array(this.sourceMaxParticles), srcY: new Float32Array(this.sourceMaxParticles),
 					srcZ: new Float32Array(this.sourceMaxParticles), srcAge: new Float32Array(this.sourceMaxParticles).fill(NaN),
 					ordinal: new Int32Array(this.sourceMaxParticles),
+					keys: this.bound.splash ? new Float64Array(capacity) : null,
+					cycles: this.bound.splash ? new Int32Array(capacity) : null,
+					sourceKeys: this.bound.splash ? new Float64Array(this.sourceMaxParticles) : null,
+					sourceCycles: this.bound.splash ? new Int32Array(this.sourceMaxParticles) : null,
 					lastAge: NaN,
 				};
 			}
@@ -868,6 +855,16 @@
 			const sourceCount = Math.min(out.count, state.next.length);
 			for (let slot = 0; slot < sourceCount; slot++) {
 				const sx = out.x[slot], sy = out.y[slot], sz = out.z[slot];
+				if (state.keys) {
+					const key = this.passKey(out, slot);
+					const cycle = out.cycles[slot];
+					if (state.sourceKeys[slot] !== key || state.sourceCycles[slot] !== cycle) {
+						state.srcAge[slot] = NaN;
+						state.next[slot] = NaN;
+						state.sourceKeys[slot] = key;
+						state.sourceCycles[slot] = cycle;
+					}
+				}
 				let vx = 0, vy = 0, vz = 0;
 				if (!Number.isNaN(state.srcAge[slot]) && dt > 1e-5) {
 					vx = (sx - state.srcX[slot]) / dt;
@@ -890,6 +887,10 @@
 			const damp = trail.drag > 0 ? Math.exp(-trail.drag * dt) : 1;
 			for (let i = 0; i < state.count; i++) {
 				const index = (state.head + i) % state.capacity;
+				if (state.keys && this.landedPasses.get(state.cycles[index])?.has(state.keys[index])) {
+					state.age[index] = life;
+					continue;
+				}
 				state.age[index] += dt;
 				state.vx[index] *= damp;
 				state.vy[index] = (state.vy[index] + trail.gravity * dt) * damp;
@@ -906,6 +907,7 @@
 			// 3) 追加
 			for (let i = 0; i < state.count && out.count < limit; i++) {
 				const index = (state.head + i) % state.capacity;
+				if (state.age[index] >= life) continue;
 				const u = Math.min(1, Math.max(0, state.age[index] / life));
 				const size = state.size[index] * (1 + (trail.sizeScale - 1) * u);
 				const alpha = state.alpha[index] * (1 + (trail.alphaScale - 1) * u);
@@ -921,6 +923,10 @@
 				state.count--;
 			}
 			const index = (state.head + state.count) % state.capacity;
+			if (state.keys) {
+				state.keys[index] = state.sourceKeys[slot];
+				state.cycles[index] = state.sourceCycles[slot];
+			}
 			const ordinal = state.ordinal[slot]++;
 			const key = slot * 4096 + ordinal;
 			let dx = this.rand.signed(C.Streams.DIR, key, 0);
@@ -950,6 +956,7 @@
 				if (!this.bound.definition.loop && pastAge <= 0) break;
 				if (this.stopped && pastAge > this.stopAge) continue;
 				this.sampleRawInto(this.trailScratch, this.trailCycle, pastAge);
+				this.hideCollided(this.trailScratch);
 				if (this.trailScratch.count > 0) {
 					const stride = Math.max(1, Math.ceil(this.trailScratch.count / strideBase));
 					this.appendSegment(out, this.trailScratch, segment, stride, trail.spread * segment / this.trailCap, limit);
@@ -969,6 +976,7 @@
 				const eventAge = age - eventId * step;
 				const segment = clamp(Math.trunc(eventAge / step) + 1, 1, this.trailCap);
 				this.sampleRawInto(this.trailScratch, this.trailCycle, eventId * step);
+				this.hideCollided(this.trailScratch);
 				if (this.trailScratch.count > 0) {
 					const stride = Math.max(1, Math.ceil(this.trailScratch.count / sourceCount));
 					this.appendDriftSegment(out, this.trailScratch, eventId, eventAge, segment, stride, limit);
@@ -1042,12 +1050,14 @@
 				}
 				previousCycle = cycleNow;
 				this.sampleRawInto(this.trailScratch, this.trailCycle, pastAge);
+				this.hideCollided(this.trailScratch);
 				stamp++;
 				let hitLimit = false;
 				for (let i = this.trailScratch.count - 1; i >= 0; i--) {
 					const id = this.trailScratch.ids[i];
 					const slot = id >= 0 ? (this.trailSourceIndex.has(id) ? this.trailSourceIndex.get(id) : -1) : -1;
 					if (slot < 0 || slot >= sourceCount || !this.trailActive[slot] || this.trailSeen[slot] === stamp) continue;
+					if (out.trackPasses && (out.cycles[slot] !== this.trailScratch.cycles[i] || out.passes[slot] !== this.trailScratch.passes[i])) continue;
 					this.trailSeen[slot] = stamp;
 					const cx = this.trailScratch.x[i], cy = this.trailScratch.y[i], cz = this.trailScratch.z[i];
 					const dx = cx - this.trailPrev[slot];
@@ -1211,25 +1221,30 @@
 		}
 
 		tickSplash(age) {
-			const splash = this.bound.splash;
-			if (!splash || this.stopped || this.groundY === null) return;
-			this.sampleRawInto(this.splashSample, this.splashCycle, age);
+			if (!this.bound.splash || this.groundY === null) return;
+			if (this.stopped) this.sampleStoppedInto(this.splashSample, this.splashCycle, age);
+			else this.sampleRawInto(this.splashSample, this.splashCycle, age);
+			if (this.rotates) this.rotate(this.splashSample);
 			const scaleFactor = Math.abs(this.scale) > 1e-4 ? this.scale : 1;
-			for (let i = 0; i < this.splashSample.count; i++) {
-				const wx = this.origin[0] + (this.splashSample.x[i] - this.origin[0]) * scaleFactor;
-				const wy = this.origin[1] + (this.splashSample.y[i] - this.origin[1]) * scaleFactor;
-				const wz = this.origin[2] + (this.splashSample.z[i] - this.origin[2]) * scaleFactor;
-				const id = this.splashSample.ids[i];
-				const slot = id >= 0 && id < this.bound.count ? id : 0;
-				if (!this.isSolidAt(wy)) {
-					this.splashInside[slot] = 0;
-					continue;
-				}
-				// 已经落地过的雨滴等它死亡再生：同一颗只溅一次
-				if (this.splashInside[slot] || age < this.splashHiddenUntil[slot]) continue;
-				this.splashInside[slot] = 1;
-				this.splashHiddenUntil[slot] = age + this.maxLifetime;
-				this.spawnSplash(Math.floor(wx) + 0.5, this.groundY, Math.floor(wz) + 0.5, age, scaleFactor);
+			const sample = this.splashSample;
+			for (let i = 0; i < sample.count; i++) {
+				const cycle = sample.cycles[i];
+				const key = this.passKey(sample, i);
+				if (i > 0 && sample.cycles[i - 1] === cycle && this.passKey(sample, i - 1) === key) continue;
+				let hits = this.landedPasses.get(cycle);
+				if (hits?.has(key)) { hits.set(key, age); continue; }
+				const wy = this.origin[1] + (sample.y[i] - this.origin[1]) * scaleFactor;
+				if (!this.isSolidAt(wy)) continue;
+				if (!hits) this.landedPasses.set(cycle, hits = new Map());
+				hits.set(key, age);
+				const wx = this.origin[0] + (sample.x[i] - this.origin[0]) * scaleFactor;
+				const wz = this.origin[2] + (sample.z[i] - this.origin[2]) * scaleFactor;
+				this.spawnSplash(wx, this.groundY, wz, age, scaleFactor);
+			}
+			const cutoff = age - this.collisionHistory - 0.1;
+			for (const [cycle, hits] of this.landedPasses) {
+				for (const [key, lastSeen] of hits) if (lastSeen < cutoff) hits.delete(key);
+				if (hits.size === 0) this.landedPasses.delete(cycle);
 			}
 		}
 

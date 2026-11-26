@@ -716,11 +716,14 @@
 				C.posInto(_pos, baseX, baseY, baseZ, dir[0] * speed, dir[1] * speed, dir[2] * speed,
 					effect.physics.gravity, effect.physics.drag, effect.physics.wind, local);
 				let x = _pos[0], y = _pos[1], z = _pos[2];
+				const pass = out.trackPasses && p.wrap && p.area[1] > 1e-4
+					? Math.floor((y - originY + p.area[1] * 0.5) / p.area[1]) : 0;
 				if (p.wrap) {
 					x = wrapPos(x, origin[0], p.area[0]);
 					y = wrapPos(y, originY, p.area[1]);
 					z = wrapPos(z, origin[2], p.area[2]);
 				}
+				const start = out.count;
 				for (let segment = 0; segment < perDrop; segment++) {
 					const index = drop * perDrop + segment;
 					const back = segment * 0.18;
@@ -733,6 +736,7 @@
 						x - dir[0] * back + jx, y - dir[1] * back + jy, z - dir[2] * back + jz,
 						out, 1, alphaScale, 0, drop);
 				}
+				if (out.trackPasses) out.passes.fill(pass, start, out.count);
 			}
 		},
 	});

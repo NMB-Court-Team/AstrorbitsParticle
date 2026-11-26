@@ -21,14 +21,24 @@ import net.astrorbits.particle.EffectAnchorOptions
 import net.astrorbits.style.BoundEffect
 import net.astrorbits.style.EffectBinder
 import net.astrorbits.style.ParticleBuffer
+import net.astrorbits.style.Rain
 import net.fabricmc.fabric.api.client.networking.v1.ClientPlayNetworking
 import it.unimi.dsi.fastutil.ints.Int2IntOpenHashMap
+import it.unimi.dsi.fastutil.ints.Int2ObjectOpenHashMap
+import it.unimi.dsi.fastutil.floats.FloatArrayList
+import it.unimi.dsi.fastutil.longs.Long2FloatOpenHashMap
+import it.unimi.dsi.fastutil.longs.Long2IntOpenHashMap
 import net.minecraft.client.Minecraft
 import net.minecraft.client.multiplayer.ClientLevel
 import net.minecraft.core.BlockPos
+import net.minecraft.core.Direction
 import net.minecraft.network.chat.Component
+import net.minecraft.world.level.ClipContext
 import net.minecraft.world.phys.AABB
+import net.minecraft.world.phys.BlockHitResult
+import net.minecraft.world.phys.HitResult
 import net.minecraft.world.phys.Vec3
+import net.minecraft.world.phys.shapes.CollisionContext
 import kotlin.math.abs
 import kotlin.math.ceil
 import kotlin.math.cos
@@ -64,7 +74,8 @@ class ClientEffect(
 	private val viewPitch: Float,
 ) {
 
-	val buffer = ParticleBuffer()
+	private val splash = bound.splash
+	val buffer = ParticleBuffer(splash != null)
 	private val impactBuffer = ParticleBuffer()
 	/** 上一 tick 的采样结果，用来给碰撞点算速度。 */
 	private val impactPrevBuffer = ParticleBuffer()
@@ -72,12 +83,12 @@ class ClientEffect(
 	private val impactPrevIndex = HashMap<Int, Int>()
 
 	/** 周期采样暂存：渲染与客户端 tick 各一份，避免两个线程写同一组数组。 */
-	private val renderCycle = ParticleBuffer()
+	private val renderCycle = ParticleBuffer(splash != null)
 	private val impactCycle = ParticleBuffer()
 
 	/** 轨迹采样暂存：历史年龄的样式输出先写这里，再按段追加到 [buffer]。 */
-	private val trailScratch = ParticleBuffer()
-	private val trailCycle = ParticleBuffer()
+	private val trailScratch = ParticleBuffer(splash != null)
+	private val trailCycle = ParticleBuffer(splash != null)
 
 
 	private var impactReportTick: Long = Long.MIN_VALUE
@@ -148,6 +159,10 @@ class ClientEffect(
 	private var childSize = FloatArray(0)
 	private var childAlpha = FloatArray(0)
 	private var childArgb = IntArray(0)
+	private var childKeys = LongArray(0)
+	private var childCycles = IntArray(0)
+	private var childSourceKeys = LongArray(0)
+	private var childSourceCycles = IntArray(0)
 	private var childNext = FloatArray(0)
 	private var childSrcX = FloatArray(0)
 	private var childSrcY = FloatArray(0)
@@ -156,9 +171,14 @@ class ClientEffect(
 	private var childOrdinal = IntArray(0)
 	private var childLastAge = Float.NaN
 
-	private val splash = bound.splash
-	private val splashSample = ParticleBuffer()
-	private val splashCycle = ParticleBuffer()
+	private var splashSample = ParticleBuffer(true)
+	private var previousSplashSample = ParticleBuffer(true)
+	private val splashCycle = ParticleBuffer(true)
+	private val previousSplashIndex = Int2ObjectOpenHashMap<Long2IntOpenHashMap>()
+	private val impactsByCycle = Int2ObjectOpenHashMap<Long2FloatOpenHashMap>()
+	private val splashContacts = FloatArrayList()
+	private val reportsSplash = bound.definition.subEffects.any { it.trigger == SubEffectTrigger.IMPACT }
+	private var previousSplashTick = Long.MIN_VALUE
 	private val splashX = FloatArray(if (splash != null) MAX_SPLASH_PARTICLES else 0)
 	private val splashY = FloatArray(if (splash != null) MAX_SPLASH_PARTICLES else 0)
 	private val splashZ = FloatArray(if (splash != null) MAX_SPLASH_PARTICLES else 0)
@@ -169,9 +189,6 @@ class ClientEffect(
 	private val splashActive = BooleanArray(if (splash != null) MAX_SPLASH_PARTICLES else 0)
 	private var splashCursor = 0
 	private var splashSerial = 0
-	private val splashInside = BooleanArray(if (splash != null) bound.count else 0)
-	/** 落地后隐藏到哪个年龄：一颗雨滴只溅一次，等它死亡再生才重新计数。 */
-	private val splashHiddenUntil = FloatArray(if (splash != null) bound.count else 0) { -1f }
 	private var splashKeep = BooleanArray(0)
 
 	private var stopped = false
@@ -232,11 +249,9 @@ class ClientEffect(
 	private val cosPitch: Float = cos(Math.toRadians(viewPitch.toDouble())).toFloat()
 	private val sinPitch: Float = sin(Math.toRadians(viewPitch.toDouble())).toFloat()
 
-	/**
-	 * 客户端 tick 用独立缓冲采样并检测固体方块碰撞，返回新碰撞点（每 3 个 float 一组）。
-	 * 与渲染线程共用 [buffer] 会并发写同一组数组，因此单独分配 [impactBuffer]。
-	 */
+	/** 返回本 tick 的碰撞位置、速度和法线，按 [EffectImpactPayload.POINT_FLOATS] 打包。 */
 	fun collectImpacts(level: ClientLevel): FloatArray {
+		if (splash != null) return splashContacts.toFloatArray()
 		val now = level.gameTime.toLong()
 		if (now != impactReportTick) {
 			impactReportTick = now
@@ -333,55 +348,127 @@ class ClientEffect(
 		return false
 	}
 
-	/** 客户端 tick：采样源粒子，检测进入固体方块的事件并在方块顶面生成溅射。 */
+	@Synchronized
 	fun tickSplash(level: ClientLevel) {
-		if (splash == null || stopped) return
+		if (splash == null) return
 		val gameTime = level.gameTime
+		if (gameTime == previousSplashTick) return
 		val age = ageAt(gameTime, 0f)
-		sampleRawInto(splashSample, splashCycle, age)
-		val scaleFactor = if (abs(scale) > 1e-4f) scale else 1f
-		var i = 0
-		while (i < splashSample.count) {
-			val wx = origin.x + (splashSample.x[i] - origin.x.toFloat()) * scaleFactor
-			val wy = origin.y + (splashSample.y[i] - origin.y.toFloat()) * scaleFactor
-			val wz = origin.z + (splashSample.z[i] - origin.z.toFloat()) * scaleFactor
-			val pos = BlockPos.containing(wx, wy, wz)
-			if (!level.isLoaded(pos)) {
-				i++
-				continue
+		if (stopped) sampleStoppedInto(splashSample, splashCycle, age)
+		else sampleRawInto(splashSample, splashCycle, age)
+		splashContacts.clear()
+		previousSplashIndex.values.forEach { it.clear() }
+		if (previousSplashTick == gameTime - 1L) {
+			for (i in 0 until previousSplashSample.count) {
+				val cycle = previousSplashSample.cycles[i]
+				val index = previousSplashIndex.getOrPut(cycle) {
+					Long2IntOpenHashMap().apply { defaultReturnValue(-1) }
+				}
+				index.putIfAbsent(passKey(previousSplashSample, i), i)
 			}
-			val id = splashSample.ids[i]
-			val slot = if (id in 0 until bound.count) id else 0
-			if (!level.getBlockState(pos).isSolid) {
-				splashInside[slot] = false
-				i++
-				continue
-			}
-			if (splashInside[slot] || age < splashHiddenUntil[slot]) {
-				i++
-				continue
-			}
-			splashInside[slot] = true
-			splashHiddenUntil[slot] = age + maxSplashLifetime
-			var top = pos
-			var guard = 0
-			while (guard < 4) {
-				val above = top.above()
-				if (!level.getBlockState(above).isSolid) break
-				top = above
-				guard++
-			}
-			spawnSplash(
-				top.x + 0.5, top.y + 1.0, top.z + 0.5,
-				gameTime, scaleFactor,
-			)
-			i++
 		}
+		val scaleFactor = if (abs(scale) > 1e-4f) scale else 1f
+		for (i in 0 until splashSample.count) {
+			val cycle = splashSample.cycles[i]
+			val key = passKey(splashSample, i)
+			if (i > 0 && splashSample.cycles[i - 1] == cycle && passKey(splashSample, i - 1) == key) continue
+			val hits = impactsByCycle[cycle]
+			if (hits != null && hits.containsKey(key)) {
+				hits.put(key, age)
+				continue
+			}
+			val target = worldPosition(splashSample, i, scaleFactor)
+			val previous = previousSplashIndex[cycle]?.get(key) ?: -1
+			val from = if (previous >= 0 && !wrappedSideways(previous, i)) {
+				worldPosition(previousSplashSample, previous, scaleFactor)
+			} else null
+			val hit = splashHit(level, target, from) ?: continue
+			impactsByCycle.getOrPut(cycle) { Long2FloatOpenHashMap() }.put(key, age)
+			val location = hit.location
+			spawnSplash(location.x, location.y, location.z, gameTime, scaleFactor)
+			if (reportsSplash) {
+				val velocity = from?.let { target.subtract(it).scale(20.0) } ?: Vec3.ZERO
+				val direction = hit.direction
+				splashContacts.add(location.x.toFloat())
+				splashContacts.add(location.y.toFloat())
+				splashContacts.add(location.z.toFloat())
+				splashContacts.add(velocity.x.toFloat())
+				splashContacts.add(velocity.y.toFloat())
+				splashContacts.add(velocity.z.toFloat())
+				splashContacts.add(direction.stepX.toFloat())
+				splashContacts.add(direction.stepY.toFloat())
+				splashContacts.add(direction.stepZ.toFloat())
+			}
+		}
+		previousSplashIndex.values.removeIf { it.isEmpty() }
+		val cutoff = age - collisionHistory - 0.1f
+		val cycles = impactsByCycle.values.iterator()
+		while (cycles.hasNext()) {
+			val hits = cycles.next()
+			val ages = hits.values.iterator()
+			while (ages.hasNext()) if (ages.nextFloat() < cutoff) ages.remove()
+			if (hits.isEmpty()) cycles.remove()
+		}
+		val consumed = previousSplashSample
+		previousSplashSample = splashSample
+		splashSample = consumed
+		previousSplashTick = gameTime
 	}
 
-	/** 单颗源粒子的寿命上界，用于决定落地后隐藏多久。 */
-	private val maxSplashLifetime: Float =
-		bound.emission.lifetime * (1f + abs(bound.emission.lifetimeJitter))
+	private val collisionHistory: Float = trail?.let {
+		when (it.mode) {
+			TrailMode.TIME -> trailCap * it.interval
+			TrailMode.DISTANCE -> it.lag
+			TrailMode.SPAWN -> it.spawnLife
+		}
+	} ?: 0f
+
+	private fun splashHit(level: ClientLevel, target: Vec3, from: Vec3?): BlockHitResult? {
+		val pos = BlockPos.containing(target)
+		if (!level.isLoaded(pos)) return null
+		if (from != null && from.distanceToSqr(target) > 1e-8 && level.isLoaded(BlockPos.containing(from))) {
+			val hit = level.clip(ClipContext(from, target, ClipContext.Block.COLLIDER, ClipContext.Fluid.NONE, CollisionContext.empty()))
+			if (hit.type == HitResult.Type.BLOCK) return hit
+		}
+		if (!level.getBlockState(pos).isSolid) return null
+		var top = pos
+		var above = top.above()
+		var depth = 0
+		while (depth < 4 && level.getBlockState(above).isSolid) {
+			top = above
+			above = top.above()
+			depth++
+		}
+		return BlockHitResult(Vec3(target.x, top.y + 1.0, target.z), Direction.UP, top, true)
+	}
+
+	private fun wrappedSideways(previous: Int, index: Int): Boolean {
+		val rain = bound.styleParams as? Rain.Params ?: return false
+		if (!rain.wrap) return false
+		val dx = abs(splashSample.x[index] - previousSplashSample.x[previous])
+		val dz = abs(splashSample.z[index] - previousSplashSample.z[previous])
+		return (rain.area.x > 1e-4 && dx > rain.area.x * 0.5) ||
+			(rain.area.z > 1e-4 && dz > rain.area.z * 0.5)
+	}
+
+	private fun worldPosition(source: ParticleBuffer, index: Int, scaleFactor: Float): Vec3 {
+		val dx = (source.x[index] - origin.x.toFloat()) * scaleFactor
+		val dy = (source.y[index] - origin.y.toFloat()) * scaleFactor
+		val dz = (source.z[index] - origin.z.toFloat()) * scaleFactor
+		if (!rotates) return origin.add(dx.toDouble(), dy.toDouble(), dz.toDouble())
+		val y = dy * cosPitch - dz * sinPitch
+		val z = dy * sinPitch + dz * cosPitch
+		return origin.add((dx * cosYaw - z * sinYaw).toDouble(), y.toDouble(), (dx * sinYaw + z * cosYaw).toDouble())
+	}
+
+	private fun passKey(source: ParticleBuffer, index: Int): Long =
+		passKey(source.ids[index], source.passes[index])
+
+	private fun passKey(id: Int, pass: Int): Long =
+		(id.toLong() shl 32) or (pass.toLong() and 0xFFFFFFFFL)
+
+	@Synchronized
+	fun hasLanded(cycle: Int, id: Int, pass: Int): Boolean = impactsByCycle[cycle]?.containsKey(passKey(id, pass)) == true
 
 	private fun spawnSplash(
 		worldX: Double,
@@ -444,11 +531,14 @@ class ClientEffect(
 		}
 	}
 
-	/** 供轨迹子效果取源粒子位置：只采样源粒子，不含轨迹面片与溅射；写到调用方给的缓冲。 */
+	@Synchronized
 	fun sampleSourceInto(out: ParticleBuffer, cycle: ParticleBuffer, age: Float) {
-		sampleRawInto(out, cycle, age)
+		if (stopped) sampleStoppedInto(out, cycle, age)
+		else sampleRawInto(out, cycle, age)
+		hideCollided(out)
 	}
 
+	@Synchronized
 	fun sample(gameTime: Long, partialTick: Float): ParticleBuffer {
 		reserveTrailBuffers()
 		sampleInto(buffer, renderCycle, ageAt(gameTime, partialTick), true)
@@ -456,15 +546,12 @@ class ClientEffect(
 		return buffer
 	}
 
-	/** 已碰撞的雨滴源粒子不再绘制；轨迹仍按历史事件生成到自然到期。 */
-	private fun hideCollided(out: ParticleBuffer, age: Float) {
-		if (splashHiddenUntil.isEmpty()) return
+	private fun hideCollided(out: ParticleBuffer) {
+		if (impactsByCycle.isEmpty() || !out.trackPasses) return
 		if (splashKeep.size < out.count) splashKeep = BooleanArray(maxOf(out.count, splashKeep.size * 2))
 		var i = 0
 		while (i < out.count) {
-			val id = out.ids[i]
-			val hidden = id >= 0 && id < splashHiddenUntil.size && age < splashHiddenUntil[id]
-			splashKeep[i] = !hidden
+			splashKeep[i] = impactsByCycle[out.cycles[i]]?.containsKey(passKey(out, i)) != true
 			i++
 		}
 		out.retain(splashKeep)
@@ -476,8 +563,7 @@ class ClientEffect(
 		} else {
 			sampleRawInto(out, cycle, age)
 		}
-		// 只在这一步过滤源粒子；轨迹随后生成，不继承碰撞隐藏状态。
-		hideCollided(out, age)
+		hideCollided(out)
 		if (withTrail) appendTrails(out, age)
 		if (rotates) rotate(out)
 	}
@@ -502,6 +588,7 @@ class ClientEffect(
 				if (wrapped < 0f) wrapped + bound.duration else wrapped,
 				out,
 			)
+			if (out.trackPasses) out.cycles.fill(floor(scaled / bound.duration).toInt(), 0, out.count)
 			return
 		}
 		val cycleIndex = floor(scaled / bound.duration).toLong()
@@ -511,6 +598,7 @@ class ClientEffect(
 		for (back in minOf(cycleIndex, loopLookback.toLong()).toInt() downTo 0) {
 			cycle.reset(sourcePerCycle)
 			bound.style.sample(bound, origin, seed, phase + back * bound.duration, cycle)
+			if (cycle.trackPasses) cycle.cycles.fill((cycleIndex - back).toInt(), 0, cycle.count)
 			out.append(cycle)
 		}
 	}
@@ -529,6 +617,7 @@ class ClientEffect(
 				val sampleAge = scaled - cycleIndex * bound.duration
 				cycle.reset(sourcePerCycle)
 				bound.style.sample(bound, origin, seed, sampleAge, cycle)
+				if (cycle.trackPasses) cycle.cycles.fill(cycleIndex.toInt(), 0, cycle.count)
 				retainBirths(cycle, if (cycleIndex == stopCycle) stopPhase else Float.POSITIVE_INFINITY)
 				out.append(cycle)
 				cycleIndex--
@@ -538,6 +627,9 @@ class ClientEffect(
 		val sampleAge = stopContinuation + (age - stopAge) * playScale
 		cycle.reset(sourcePerCycle)
 		bound.style.sample(bound, origin, seed, sampleAge, cycle)
+		if (cycle.trackPasses && bound.definition.loop) {
+			cycle.cycles.fill(floor(stopScaled / bound.duration).toInt(), 0, cycle.count)
+		}
 		val cutoff = when {
 			bound.definition.loop -> stopPhase
 			playScale >= 0f -> stopPhase
@@ -621,7 +713,15 @@ class ClientEffect(
 		childSize = FloatArray(capacity)
 		childAlpha = FloatArray(capacity)
 		childArgb = IntArray(capacity)
+		if (splash != null) {
+			childKeys = LongArray(capacity)
+			childCycles = IntArray(capacity)
+		}
 		childNext = FloatArray(sourceMaxParticles.coerceAtLeast(1)) { Float.NaN }
+		if (splash != null) {
+			childSourceKeys = LongArray(childNext.size)
+			childSourceCycles = IntArray(childNext.size)
+		}
 		childSrcX = FloatArray(childNext.size)
 		childSrcY = FloatArray(childNext.size)
 		childSrcZ = FloatArray(childNext.size)
@@ -655,6 +755,16 @@ class ClientEffect(
 			val sx = out.x[slot]
 			val sy = out.y[slot]
 			val sz = out.z[slot]
+			if (splash != null) {
+				val key = passKey(out, slot)
+				val cycle = out.cycles[slot]
+				if (childSourceKeys[slot] != key || childSourceCycles[slot] != cycle) {
+					childSrcAge[slot] = Float.NaN
+					childNext[slot] = Float.NaN
+					childSourceKeys[slot] = key
+					childSourceCycles[slot] = cycle
+				}
+			}
 			val prevAge = childSrcAge[slot]
 			var vx = 0f
 			var vy = 0f
@@ -689,6 +799,11 @@ class ClientEffect(
 		var walk = 0
 		while (walk < childCount) {
 			val index = (childHead + walk) % childCapacity
+			if (splash != null && impactsByCycle[childCycles[index]]?.containsKey(childKeys[index]) == true) {
+				childAge[index] = life
+				walk++
+				continue
+			}
 			childAge[index] += dt
 			childVX[index] = (childVX[index]) * damp
 			childVY[index] = (childVY[index] + g * dt) * damp
@@ -708,6 +823,10 @@ class ClientEffect(
 		val limit = sourceMaxParticles + minOf(sourceMaxParticles * trailCap, MAX_TRAIL_PARTICLES)
 		while (i < childCount && out.count < limit) {
 			val index = (childHead + i) % childCapacity
+			if (childAge[index] >= life) {
+				i++
+				continue
+			}
 			val u = (childAge[index] / life).coerceIn(0f, 1f)
 			val size = childSize[index] * (1f + (trail.sizeScale - 1f) * u)
 			val alpha = childAlpha[index] * (1f + (trail.alphaScale - 1f) * u)
@@ -736,6 +855,10 @@ class ClientEffect(
 			childCount--
 		}
 		val index = (childHead + childCount) % childCapacity
+		if (splash != null) {
+			childKeys[index] = childSourceKeys[slot]
+			childCycles[index] = childSourceCycles[slot]
+		}
 		val ordinal = childOrdinal[slot]++
 		val key = slot * 4096 + ordinal
 		val dx = HashRandom.signed(seed, Streams.DIR, key, 0)
@@ -786,6 +909,7 @@ class ClientEffect(
 				continue
 			}
 			sampleRawInto(trailScratch, trailCycle, pastAge)
+			hideCollided(trailScratch)
 			if (trailScratch.count > 0) {
 				val stride = ((trailScratch.count + strideBase - 1) / strideBase).coerceAtLeast(1)
 				appendSegment(
@@ -826,6 +950,7 @@ class ClientEffect(
 			val eventAge = age - eventId * step
 			val segment = ((eventAge / step).toInt() + 1).coerceIn(1, trailCap)
 			sampleRawInto(trailScratch, trailCycle, eventId * step)
+			hideCollided(trailScratch)
 			if (trailScratch.count > 0) {
 				val stride = ((trailScratch.count + sourceCount - 1) / sourceCount).coerceAtLeast(1)
 				appendDriftSegment(
@@ -937,13 +1062,16 @@ class ClientEffect(
 			}
 			previousCycle = cycle
 			sampleRawInto(trailScratch, trailCycle, pastAge)
+			hideCollided(trailScratch)
 			stamp++
 
 			var i = trailScratch.count - 1
 			while (i >= 0) {
 				val id = trailScratch.ids[i]
 				val s = if (id >= 0) trailSourceIndex.get(id) else -1
-				if (s >= 0 && s < sourceCount && trailActive[s] && trailSeen[s] != stamp) {
+				if (s >= 0 && s < sourceCount && trailActive[s] && trailSeen[s] != stamp &&
+					(!out.trackPasses || (out.cycles[s] == trailScratch.cycles[i] && out.passes[s] == trailScratch.passes[i]))
+				) {
 					trailSeen[s] = stamp
 					val cx = trailScratch.x[i]
 					val cy = trailScratch.y[i]
@@ -1184,7 +1312,9 @@ object ClientEffects {
 	/** 本地特效用的负数 id，与服务端下发的正数 id 错开。 */
 	private var nextLocalId: Long = -1L
 	/** 本地特效的父特效 id；父特效消失时一起清掉。 */
-	private val localParents = HashMap<Long, Long>()
+	private val localParents = HashMap<Long, Long?>()
+	private data class TrailSource(val cycle: Int, val id: Int, val pass: Int)
+	private val localTrailSources = HashMap<Long, TrailSource>()
 	/** 每颗源粒子下一次可以抛轨迹特效的年龄。 */
 	private val trailNextEmit = HashMap<Long, FloatArray>()
 
@@ -1245,8 +1375,6 @@ object ClientEffects {
 			viewPitch = payload.viewPitch,
 		)
 		active[payload.effectId] = effect
-		// 中途加入：父特效已经在播，内联的循环型子效果补一份，至少让新玩家看到“正在发生”
-		if (payload.elapsedTicks > 0) backfillLocalChildren(effect)
 		AstrorbitsParticle.logger.info(
 			"[effect] client start id={} style={} particles={} budget={} trail={}",
 			payload.effectId, definition.style, bound.count, effect.maxParticles,
@@ -1282,6 +1410,7 @@ object ClientEffects {
 		boundCache.clear()
 		definitions.clear()
 		localParents.clear()
+		localTrailSources.clear()
 		trailNextEmit.clear()
 	}
 
@@ -1321,7 +1450,7 @@ object ClientEffects {
 			viewPitch = 0f,
 		)
 		active[id] = effect
-		if (parentId != null) localParents[id] = parentId
+		localParents[id] = parentId
 		AstrorbitsParticle.logger.debug(
 			"[effect] local start id={} style={} parent={}", id, definition.style, parentId,
 		)
@@ -1330,10 +1459,11 @@ object ClientEffects {
 
 	/**
 	 * 轨迹写成嵌套定义时：每 `interval` 在源粒子当前位置起一个本地特效。
-	 * 数量只受全局粒子预算约束，不额外限次。
+	 * 采到的源粒子落地后，移除由该次下落启动的本地特效。
 	 */
-	private fun tickTrailEffects(level: ClientLevel) {
-		for (effect in active.values) {
+	private fun tickTrailEffects(level: ClientLevel, effects: List<ClientEffect>) {
+		for (effect in effects) {
+			if (effect.id !in active) continue
 			val trail = effect.bound.trail ?: continue
 			val child = trail.effect ?: continue
 			val age = effect.ageAt(level.gameTime, 0f)
@@ -1361,7 +1491,9 @@ object ClientEffects {
 					effect.origin.z + (positions.z[i] - effect.origin.z) * effect.scale,
 				)
 				val prevIndex = previousIndex[id] ?: -1
-				val velocity = if (prevIndex in 0 until previous.count) {
+				val velocity = if (prevIndex in 0 until previous.count && previous.cycles[prevIndex] == positions.cycles[i] &&
+					previous.passes[prevIndex] == positions.passes[i]
+				) {
 					Vec3(
 						(positions.x[i] - previous.x[prevIndex]) / 0.05,
 						(positions.y[i] - previous.y[prevIndex]) / 0.05,
@@ -1370,27 +1502,18 @@ object ClientEffects {
 				} else {
 					Vec3.ZERO
 				}
-				playLocal(child, world, effect.seed xor i.toLong(), effect.scale, SpawnContext(velocity), effect.id)
+				val childId = playLocal(child, world, effect.seed xor i.toLong(), effect.scale, SpawnContext(velocity), effect.id)
+				if (childId != null) localTrailSources[childId] = TrailSource(positions.cycles[i], id, positions.passes[i])
 			}
 			previousIndex.clear()
 		}
 	}
 
 	private val previousIndex = HashMap<Int, Int>()
-	private val trailPositions = ParticleBuffer()
-	private val trailPositionsCycle = ParticleBuffer()
-	private val trailPrevious = ParticleBuffer()
-	private val trailPreviousCycle = ParticleBuffer()
-
-	/** 中途加入时补播：为循环型（非 end）的内联子效果各起一份，位置取父特效原点。 */
-	private fun backfillLocalChildren(parent: ClientEffect) {
-		val definition = parent.bound.definition
-		for (link in definition.subEffects) {
-			if (link.trigger == SubEffectTrigger.END) continue
-			val child = link.inline ?: continue
-			playLocal(child, parent.origin, parent.seed, parent.scale, SpawnContext.NONE, parent.id)
-		}
-	}
+	private val trailPositions = ParticleBuffer(true)
+	private val trailPositionsCycle = ParticleBuffer(true)
+	private val trailPrevious = ParticleBuffer(true)
+	private val trailPreviousCycle = ParticleBuffer(true)
 
 	/** 碰撞点上把内联的 `impact` 子效果本地起一份，带上速度与法线。 */
 	private fun spawnLocalImpactChildren(parent: ClientEffect, points: FloatArray) {
@@ -1421,7 +1544,7 @@ object ClientEffects {
 				seed = parent.seed xor (child.source.hashCode().toLong() shl 17),
 				scale = parent.scale,
 				context = SpawnContext.NONE,
-				parentId = parent.id,
+				parentId = null,
 			)
 		}
 	}
@@ -1440,26 +1563,37 @@ object ClientEffects {
 		val level = Minecraft.getInstance().level ?: return
 		val finished = ArrayList<ClientEffect>()
 		active.values.removeIf { if (it.expired(level.gameTime)) { finished += it; true } else false }
+		val tickEffects = active.values.toList()
+		for (effect in tickEffects) effect.tickSplash(level)
 		if (localParents.isNotEmpty()) {
-			val orphans = localParents.filterValues { it !in active }.keys.toList()
-			for (child in orphans) {
-				active.remove(child)
-				localParents.remove(child)
+			val owners = localParents.entries.iterator()
+			while (owners.hasNext()) {
+				val (child, parentId) = owners.next()
+				val parent = parentId?.let(active::get)
+				val source = localTrailSources[child]
+				if (child !in active || (parentId != null && parent == null) ||
+					(source != null && parent?.hasLanded(source.cycle, source.id, source.pass) == true)
+				) {
+					active.remove(child)
+					localTrailSources.remove(child)
+					owners.remove()
+				}
 			}
 		}
 		if (trailNextEmit.isNotEmpty()) trailNextEmit.keys.removeIf { it !in active }
 		for (effect in finished) spawnLocalEndChildren(effect)
-		tickTrailEffects(level)
-		for (effect in active.values) {
-			effect.tickSplash(level)
+		tickTrailEffects(level, tickEffects)
+		for (effect in tickEffects) {
+			if (effect.id !in active) continue
 			val definition = effect.bound.definition
-			if (definition.subEffects.none { it.trigger == SubEffectTrigger.IMPACT }) continue
-			if (!ClientPlayNetworking.canSend(EffectImpactPayload.TYPE)) continue
+			val impacts = definition.subEffectLinks(SubEffectTrigger.IMPACT)
+			if (impacts.isEmpty()) continue
 			val points = effect.collectImpacts(level)
 			if (points.isNotEmpty()) {
-				// 内联的 impact 子效果本地生成；引用式的仍然上报给服务端
 				spawnLocalImpactChildren(effect, points)
-				ClientPlayNetworking.send(EffectImpactPayload(effect.id, points))
+				if (effect.id >= 0 && impacts.any { it.reference != null } && ClientPlayNetworking.canSend(EffectImpactPayload.TYPE)) {
+					ClientPlayNetworking.send(EffectImpactPayload(effect.id, points))
+				}
 			}
 		}
 	}

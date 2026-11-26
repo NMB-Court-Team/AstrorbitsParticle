@@ -569,7 +569,8 @@
 
 	// ───────────────────────── 粒子缓冲 ─────────────────────────
 	class ParticleBuffer {
-		constructor() {
+		constructor(trackPasses = false) {
+			this.trackPasses = trackPasses;
 			this.count = 0;
 			this.x = new Float32Array(0);
 			this.y = new Float32Array(0);
@@ -578,6 +579,8 @@
 			this.alpha = new Float32Array(0);
 			this.argb = new Uint32Array(0);
 			this.ids = new Int32Array(0);
+			this.cycles = new Int32Array(0);
+			this.passes = new Int32Array(0);
 		}
 
 		reserve(n) {
@@ -591,6 +594,10 @@
 			this.alpha = grow(this.alpha, Float32Array);
 			this.argb = grow(this.argb, Uint32Array);
 			this.ids = grow(this.ids, Int32Array);
+			if (this.trackPasses) {
+				this.cycles = grow(this.cycles, Int32Array);
+				this.passes = grow(this.passes, Int32Array);
+			}
 		}
 
 		reset(n) { this.reserve(n); this.count = 0; }
@@ -601,6 +608,10 @@
 			this.x[i] = px; this.y[i] = py; this.z[i] = pz;
 			this.size[i] = pSize; this.alpha[i] = pAlpha; this.argb[i] = color;
 			this.ids[i] = id === undefined ? -1 : id;
+			if (this.trackPasses) {
+				this.cycles[i] = 0;
+				this.passes[i] = 0;
+			}
 			this.count = i + 1;
 		}
 
@@ -616,6 +627,15 @@
 			this.alpha.set(other.alpha.subarray(0, other.count), start);
 			this.argb.set(other.argb.subarray(0, other.count), start);
 			this.ids.set(other.ids.subarray(0, other.count), start);
+			if (this.trackPasses) {
+				if (other.trackPasses) {
+					this.cycles.set(other.cycles.subarray(0, other.count), start);
+					this.passes.set(other.passes.subarray(0, other.count), start);
+				} else {
+					this.cycles.fill(0, start, total);
+					this.passes.fill(0, start, total);
+				}
+			}
 			this.count = total;
 		}
 
@@ -627,6 +647,10 @@
 					this.x[write] = this.x[i]; this.y[write] = this.y[i]; this.z[write] = this.z[i];
 					this.size[write] = this.size[i]; this.alpha[write] = this.alpha[i];
 					this.argb[write] = this.argb[i]; this.ids[write] = this.ids[i];
+					if (this.trackPasses) {
+						this.cycles[write] = this.cycles[i];
+						this.passes[write] = this.passes[i];
+					}
 				}
 				write++;
 			}

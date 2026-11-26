@@ -196,12 +196,16 @@ object Rain : ParticleStyle {
 			var x = pos[0]
 			var y = pos[1]
 			var z = pos[2]
+			val pass = if (out.trackPasses && params.wrap && areaY > 1e-4f) {
+				kotlin.math.floor((y - originY + areaY * 0.5f) / areaY).toInt()
+			} else 0
 			if (params.wrap) {
 				x = wrap(x, origin.x.toFloat(), areaX)
 				y = wrap(y, originY, areaY)
 				z = wrap(z, origin.z.toFloat(), areaZ)
 			}
 
+			val start = out.count
 			for (segment in 0 until perDrop) {
 				val index = drop * perDrop + segment
 				val back = segment * 0.18f
@@ -218,6 +222,7 @@ object Rain : ParticleStyle {
 					out, 1f, alphaScale, emissionIndex = drop,
 				)
 			}
+			if (out.trackPasses) out.passes.fill(pass, start, out.count)
 		}
 	}
 

@@ -473,7 +473,7 @@ fun parseColor(element: JsonElement, default: Int): Int {
 	return (a shl 24) or (r shl 16) or (g shl 8) or b
 }
 
-class ParticleBuffer {
+class ParticleBuffer @JvmOverloads constructor(val trackPasses: Boolean = false) {
 	var count = 0
 		private set
 	var x = FloatArray(0)
@@ -492,6 +492,10 @@ class ParticleBuffer {
 	/** 每颗粒子对应的发射序号；直接用 [push] 写入时为 -1。 */
 	var ids = IntArray(0)
 		private set
+	var cycles = IntArray(0)
+		private set
+	var passes = IntArray(0)
+		private set
 
 	/** 保证容量至少为 [n]，不改变已有粒子。 */
 	fun reserve(n: Int) {
@@ -503,6 +507,10 @@ class ParticleBuffer {
 		alpha = alpha.copyOf(n)
 		argb = argb.copyOf(n)
 		ids = ids.copyOf(n)
+		if (trackPasses) {
+			cycles = cycles.copyOf(n)
+			passes = passes.copyOf(n)
+		}
 	}
 
 	fun reset(n: Int) {
@@ -523,6 +531,15 @@ class ParticleBuffer {
 		System.arraycopy(other.alpha, 0, alpha, start, other.count)
 		System.arraycopy(other.argb, 0, argb, start, other.count)
 		System.arraycopy(other.ids, 0, ids, start, other.count)
+		if (trackPasses) {
+			if (other.trackPasses) {
+				other.cycles.copyInto(cycles, start, 0, other.count)
+				other.passes.copyInto(passes, start, 0, other.count)
+			} else {
+				cycles.fill(0, start, total)
+				passes.fill(0, start, total)
+			}
+		}
 		count = total
 	}
 
@@ -543,6 +560,10 @@ class ParticleBuffer {
 					alpha[write] = alpha[i]
 					argb[write] = argb[i]
 					ids[write] = ids[i]
+					if (trackPasses) {
+						cycles[write] = cycles[i]
+						passes[write] = passes[i]
+					}
 				}
 				write++
 			}
@@ -566,6 +587,10 @@ class ParticleBuffer {
 		alpha[i] = pAlpha
 		argb[i] = color
 		ids[i] = id
+		if (trackPasses) {
+			cycles[i] = 0
+			passes[i] = 0
+		}
 		count = i + 1
 	}
 }
