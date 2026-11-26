@@ -1,0 +1,88 @@
+{
+  "style": "astrorbitsparticle:path",
+  "duration": 1.9,
+  "emission": {
+    "mode": "stream",
+    "count": 128,
+    "window": [
+      0,
+      0.65
+    ],
+    "lifetime": 1.24,
+    "lifetimeJitter": 0
+  },
+  "physics": {
+    "gravity": 0
+  },
+  "appearance": {
+    "sprite": "minecraft:spark_0",
+    "sizeByAge": [
+      [
+        0,
+        0.75
+      ],
+      [
+        0.15,
+        1
+      ],
+      [
+        0.75,
+        0.8
+      ],
+      [
+        1,
+        0.25
+      ]
+    ],
+    "alphaByAge": [
+      [
+        0,
+        0.2
+      ],
+      [
+        0.14,
+        1
+      ],
+      [
+        0.72,
+        0.82
+      ],
+      [
+        1,
+        0
+      ]
+    ],
+    "size": 0.27,
+    "colorByAge": [
+      [
+        0,
+        "#F6DEFF"
+      ],
+      [
+        0.42,
+        "#CE78F5"
+      ],
+      [
+        1,
+        "#5552CC"
+      ]
+    ]
+  },
+  "visibility": {
+    "requireScene": false,
+    "viewDistance": 128
+  },
+  "params": {
+    "x": "(2.7-2*t)*cos(8*t)",
+    "y": "8*(1-t/1.24)^2+0.2",
+    "z": "(2.7-2*t)*sin(8*t)",
+    "spread": 0.42,
+    "scaleJitter": 0.16
+  },
+  "subEffects": [
+    {
+      "trigger": "end",
+      "id": "astrorbitsparticle:concert/kick_ring"
+    }
+  ]
+}

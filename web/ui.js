@@ -1904,7 +1904,7 @@
 				card.append(h('div', { style: 'display:flex;align-items:center;gap:5px;margin-top:5px;flex-wrap:wrap' },
 					segmentedControl({
 						value: entry.trigger,
-						options: [['end', '结束'], ['impact', '碰撞'], ['particle_end', '消失']],
+						options: [['start', '开始'], ['end', '结束'], ['impact', '碰撞'], ['particle_end', '消失']],
 						onChange: (value) => {
 							entry.trigger = value;
 							commit({ structure: true });
@@ -2834,12 +2834,8 @@
 	}
 
 	function showTemplates() {
-		const groups = [
-			['测试预设 · 与 golden 基线同源', Presets.TEST],
-			['演唱会模板', Presets.SHOW],
-		];
 		const nodes = [];
-		for (const [title, list] of groups) {
+		for (const [title, list] of Presets.GROUPS) {
 			nodes.push(h('h4', { style: 'margin:10px 0 6px;font-size:13px' }, title));
 			nodes.push(h('div', { class: 'grid2' }, list.map((preset) => h('button', {
 				class: 'tpl-card',
@@ -3071,12 +3067,15 @@
 	function buildPresetList() {
 		const list = $('#presetList');
 		list.innerHTML = '';
-		for (const preset of Presets.PRESETS) {
-			list.append(h('button', {
-				class: 'preset-card',
-				onclick: () => applyPreset(preset),
-				title: preset.desc,
-			}, icon('s-' + preset.icon), h('b', {}, preset.name), h('small', {}, preset.desc), presetTagRow(preset)));
+		for (const [title, presets] of Presets.GROUPS) {
+			list.append(h('h3', { class: 'preset-group' }, title));
+			for (const preset of presets) {
+				list.append(h('button', {
+					class: 'preset-card',
+					onclick: () => applyPreset(preset),
+					title: preset.desc,
+				}, icon('s-' + preset.icon), h('b', {}, preset.name), h('small', {}, preset.desc), presetTagRow(preset)));
+			}
 		}
 		$('#presetCount').textContent = Presets.PRESETS.length + ' 个';
 	}

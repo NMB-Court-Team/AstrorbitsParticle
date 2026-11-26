@@ -1,0 +1,250 @@
+{
+  "style": "astrorbitsparticle:ring_burst",
+  "duration": 2.8,
+  "emission": {
+    "count": 122,
+    "lifetimeJitter": 0
+  },
+  "physics": {
+    "gravity": 0
+  },
+  "appearance": {
+    "sprite": "minecraft:spark_0",
+    "sizeByAge": [
+      [
+        0,
+        0.75
+      ],
+      [
+        0.15,
+        1
+      ],
+      [
+        0.75,
+        0.8
+      ],
+      [
+        1,
+        0.25
+      ]
+    ],
+    "alphaByAge": [
+      [
+        0,
+        0.2
+      ],
+      [
+        0.14,
+        1
+      ],
+      [
+        0.72,
+        0.82
+      ],
+      [
+        1,
+        0
+      ]
+    ],
+    "size": 0.34,
+    "colorByAge": [
+      [
+        0,
+        "#FFF6D7"
+      ],
+      [
+        0.42,
+        "#FFCD6A"
+      ],
+      [
+        1,
+        "#EC6D29"
+      ]
+    ]
+  },
+  "visibility": {
+    "requireScene": false,
+    "viewDistance": 128
+  },
+  "params": {
+    "planeNormal": [
+      0.2,
+      1,
+      0.28
+    ],
+    "radius": "3+6*smoothstep(0,0.85,u)",
+    "thickness": 0.28
+  },
+  "subEffects": [
+    {
+      "trigger": "start",
+      "id": "astrorbitsparticle:concert/meteor_salute"
+    },
+    {
+      "trigger": "start",
+      "effect": {
+        "style": "astrorbitsparticle:ring_burst",
+        "duration": 2.8,
+        "emission": {
+          "count": 106,
+          "lifetimeJitter": 0
+        },
+        "physics": {
+          "gravity": 0
+        },
+        "appearance": {
+          "sprite": "minecraft:spark_0",
+          "sizeByAge": [
+            [
+              0,
+              0.75
+            ],
+            [
+              0.15,
+              1
+            ],
+            [
+              0.75,
+              0.8
+            ],
+            [
+              1,
+              0.25
+            ]
+          ],
+          "alphaByAge": [
+            [
+              0,
+              0.2
+            ],
+            [
+              0.14,
+              1
+            ],
+            [
+              0.72,
+              0.82
+            ],
+            [
+              1,
+              0
+            ]
+          ],
+          "size": 0.28,
+          "colorByAge": [
+            [
+              0,
+              "#F2FCFF"
+            ],
+            [
+              0.42,
+              "#6CDEFF"
+            ],
+            [
+              1,
+              "#4359FF"
+            ]
+          ]
+        },
+        "visibility": {
+          "requireScene": false,
+          "viewDistance": 128
+        },
+        "params": {
+          "planeNormal": [
+            -0.37,
+            1,
+            -0.18
+          ],
+          "radius": "1.5+5.6*smoothstep(0,0.85,u)",
+          "thickness": 0.22
+        }
+      }
+    },
+    {
+      "trigger": "start",
+      "effect": {
+        "style": "astrorbitsparticle:ring_burst",
+        "duration": 2.8,
+        "emission": {
+          "count": 80,
+          "lifetimeJitter": 0
+        },
+        "physics": {
+          "gravity": 0
+        },
+        "appearance": {
+          "sprite": "minecraft:glow",
+          "sizeByAge": [
+            [
+              0,
+              0.75
+            ],
+            [
+              0.15,
+              1
+            ],
+            [
+              0.75,
+              0.8
+            ],
+            [
+              1,
+              0.25
+            ]
+          ],
+          "alphaByAge": [
+            [
+              0,
+              0.2
+            ],
+            [
+              0.14,
+              1
+            ],
+            [
+              0.72,
+              0.82
+            ],
+            [
+              1,
+              0
+            ]
+          ],
+          "size": 0.28,
+          "colorByAge": [
+            [
+              0,
+              "#F6DEFF"
+            ],
+            [
+              0.42,
+              "#CE78F5"
+            ],
+            [
+              1,
+              "#5552CC"
+            ]
+          ]
+        },
+        "visibility": {
+          "requireScene": false,
+          "viewDistance": 128
+        },
+        "params": {
+          "planeNormal": [
+            0.52,
+            1,
+            -0.35
+          ],
+          "radius": "1+4.2*smoothstep(0,0.85,u)",
+          "thickness": 0.18
+        }
+      }
+    },
+    {
+      "trigger": "end",
+      "id": "astrorbitsparticle:concert/golden_willow"
+    }
+  ]
+}

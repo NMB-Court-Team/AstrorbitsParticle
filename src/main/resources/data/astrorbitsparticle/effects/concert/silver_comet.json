@@ -1,0 +1,92 @@
+{
+  "style": "astrorbitsparticle:comet",
+  "duration": 3.2,
+  "emission": {
+    "count": 1,
+    "lifetimeJitter": 0
+  },
+  "physics": {
+    "gravity": -0.8,
+    "drag": 0.13
+  },
+  "appearance": {
+    "sprite": "minecraft:glow",
+    "sizeByAge": [
+      [
+        0,
+        0.75
+      ],
+      [
+        0.15,
+        1
+      ],
+      [
+        0.75,
+        0.8
+      ],
+      [
+        1,
+        0.25
+      ]
+    ],
+    "alphaByAge": [
+      [
+        0,
+        1
+      ],
+      [
+        0.77,
+        0.92
+      ],
+      [
+        1,
+        0
+      ]
+    ],
+    "size": 0.23,
+    "colorByAge": [
+      [
+        0,
+        "#F2FCFF"
+      ],
+      [
+        0.42,
+        "#6CDEFF"
+      ],
+      [
+        1,
+        "#4359FF"
+      ]
+    ]
+  },
+  "visibility": {
+    "requireScene": false,
+    "viewDistance": 128
+  },
+  "params": {
+    "velocity": [
+      6.9,
+      1.7,
+      0.7
+    ],
+    "headScale": 3.8,
+    "headColorByAge": [
+      [
+        0,
+        "#E0FFFB"
+      ],
+      [
+        0.42,
+        "#6DFBD5"
+      ],
+      [
+        1,
+        "#168EA6"
+      ]
+    ],
+    "tailCount": 112,
+    "tailLag": 1.25,
+    "tailSpread": 0.65,
+    "tailWobble": 0.18
+  }
+}

@@ -1,13 +1,13 @@
 /*
  * presets.js — 编辑器里的模板库
  *
- * category=test 的 9 条与 src/main/kotlin/net/astrorbits/server/TestPresets.kt 逐字节一致，
+ * category=test 的 10 条与 src/main/kotlin/net/astrorbits/server/TestPresets.kt 逐字节一致，
  * tools/golden-check.js 直接用它们和 golden/*.txt 对数。
  */
 (function (root, factory) {
-	if (typeof module === 'object' && module.exports) module.exports = factory();
-	else root.APPresets = factory();
-})(typeof self !== 'undefined' ? self : this, function () {
+	if (typeof module === 'object' && module.exports) module.exports = factory(require('./concert-presets.js'));
+	else root.APPresets = factory(root.APConcertPresets);
+})(typeof self !== 'undefined' ? self : this, function (concertGroups) {
 	'use strict';
 
 	const TEST = [
@@ -422,5 +422,6 @@
 		},
 	];
 
-	return { PRESETS: TEST.concat(SHOW), TEST, SHOW };
+	const GROUPS = [['测试预设', TEST], ['样式示例', SHOW], ...concertGroups];
+	return { PRESETS: GROUPS.flatMap(([, list]) => list), GROUPS, TEST, SHOW };
 });

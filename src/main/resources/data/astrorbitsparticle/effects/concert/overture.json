@@ -1,0 +1,94 @@
+{
+  "style": "astrorbitsparticle:spiral",
+  "duration": 4.6,
+  "emission": {
+    "mode": "stream",
+    "count": 225,
+    "window": [
+      0,
+      2.75
+    ],
+    "lifetime": 1.75,
+    "lifetimeJitter": 0.1
+  },
+  "physics": {
+    "gravity": 0
+  },
+  "appearance": {
+    "sprite": "minecraft:spark_0",
+    "sizeByAge": [
+      [
+        0,
+        0.75
+      ],
+      [
+        0.15,
+        1
+      ],
+      [
+        0.75,
+        0.8
+      ],
+      [
+        1,
+        0.25
+      ]
+    ],
+    "alphaByAge": [
+      [
+        0,
+        0.2
+      ],
+      [
+        0.14,
+        1
+      ],
+      [
+        0.72,
+        0.82
+      ],
+      [
+        1,
+        0
+      ]
+    ],
+    "size": 0.31,
+    "colorByAge": [
+      [
+        0,
+        "#F2FCFF"
+      ],
+      [
+        0.42,
+        "#6CDEFF"
+      ],
+      [
+        1,
+        "#4359FF"
+      ]
+    ]
+  },
+  "visibility": {
+    "requireScene": false,
+    "viewDistance": 128
+  },
+  "params": {
+    "radius": "2.1+1.7*smoothstep(0,0.6,u)",
+    "angularSpeed": 240,
+    "axialSpeed": 4.7,
+    "strands": 3,
+    "radiusJitter": 0.08,
+    "phaseJitter": 14,
+    "scatter": 0.38
+  },
+  "subEffects": [
+    {
+      "trigger": "start",
+      "id": "astrorbitsparticle:concert/stage_halo"
+    },
+    {
+      "trigger": "end",
+      "id": "astrorbitsparticle:concert/blue_bloom"
+    }
+  ]
+}

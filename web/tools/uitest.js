@@ -23,7 +23,9 @@ const SCRIPT = `(async () => {
 	check('boot', !!S, document.getElementById('bootError').textContent);
 	check('bootError hidden', document.getElementById('bootError').hidden);
 	check('10 style cards', document.querySelectorAll('.style-card').length === 10, document.querySelectorAll('.style-card').length);
-	check('16 preset cards', document.querySelectorAll('.preset-card').length === 16, document.querySelectorAll('.preset-card').length);
+	const concertPresets = window.APConcertPresets.flatMap(([, entries]) => entries);
+	check('24 concert presets in eight template groups', concertPresets.length === 24
+		&& document.querySelectorAll('.preset-card').length === 40 && document.querySelectorAll('.preset-group').length === 8);
 	check('9 sections', document.querySelectorAll('.section').length === 9);
 	check('sections have icons', document.querySelectorAll('.section-head .ico use').length === 18,
 		document.querySelectorAll('.section-head .ico use').length);
@@ -282,7 +284,7 @@ const SCRIPT = `(async () => {
 	const subSection2 = document.querySelector('.section[data-section="sub"]');
 	check('sub effect row added', S.state.def.subEffects.length === 1, S.state.def.subEffects.length);
 	const triggerButtons = subSection2.querySelectorAll('.sub-card .seg button');
-	check('sub trigger options', triggerButtons.length === 3, triggerButtons.length);
+	check('sub trigger options', Array.from(triggerButtons, (button) => button.textContent).join(',') === '开始,结束,碰撞,消失');
 	Array.from(triggerButtons).find((b) => b.textContent === '碰撞').click();
 	await frame();
 	const subSection3 = document.querySelector('.section[data-section="sub"]');
@@ -840,6 +842,13 @@ const SCRIPT = `(async () => {
 	for (let i = 0; i < 8 && !document.getElementById('toast').textContent.startsWith('导入失败'); i++) await frame();
 	check('invalid library import leaves all entries intact', JSON.stringify(S.state.library) === librarySnapshot
 		&& document.getElementById('toast').textContent.startsWith('导入失败'));
+
+	document.getElementById('btnTemplates').click();
+	Array.from(document.querySelectorAll('.tpl-card')).find((card) => card.querySelector('b').textContent === '返场星冕').click();
+	check('concert finale opens with linked presets', S.state.problems.length === 0
+		&& S.state.def.subEffects.map((link) => link.trigger).join(',') === 'start,start,start,end'
+		&& ['meteor_salute', 'golden_willow'].every((name) =>
+			S.state.library.some((entry) => entry.id === 'astrorbitsparticle:concert/' + name)));
 
 	return out;
 })()`;

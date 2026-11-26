@@ -1,0 +1,88 @@
+{
+  "style": "astrorbitsparticle:fountain",
+  "duration": 8,
+  "emission": {
+    "mode": "stream",
+    "count": 100,
+    "window": [
+      0,
+      5.3
+    ],
+    "lifetime": 2.5,
+    "lifetimeJitter": 0.14
+  },
+  "physics": {
+    "gravity": 0.14,
+    "drag": 0.28,
+    "wind": [
+      0.4,
+      0,
+      0.15
+    ]
+  },
+  "appearance": {
+    "sprite": "minecraft:heart",
+    "sizeByAge": [
+      [
+        0,
+        0.75
+      ],
+      [
+        0.15,
+        1
+      ],
+      [
+        0.75,
+        0.8
+      ],
+      [
+        1,
+        0.25
+      ]
+    ],
+    "alphaByAge": [
+      [
+        0,
+        0.2
+      ],
+      [
+        0.14,
+        1
+      ],
+      [
+        0.72,
+        0.82
+      ],
+      [
+        1,
+        0
+      ]
+    ],
+    "size": 0.42,
+    "blend": "alpha",
+    "colorByAge": [
+      [
+        0,
+        "#FFF1EF"
+      ],
+      [
+        0.42,
+        "#FF8CAE"
+      ],
+      [
+        1,
+        "#D34185"
+      ]
+    ]
+  },
+  "visibility": {
+    "requireScene": false,
+    "viewDistance": 128
+  },
+  "params": {
+    "speed": 1.75,
+    "spread": 44,
+    "nozzleRadius": 3.3,
+    "speedJitter": 0.44
+  }
+}

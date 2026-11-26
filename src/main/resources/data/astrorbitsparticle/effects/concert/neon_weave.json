@@ -1,0 +1,164 @@
+{
+  "style": "astrorbitsparticle:wave",
+  "duration": 7,
+  "emission": {
+    "count": 178,
+    "lifetimeJitter": 0
+  },
+  "physics": {
+    "gravity": 0
+  },
+  "appearance": {
+    "sprite": "minecraft:glow",
+    "sizeByAge": [
+      [
+        0,
+        0.75
+      ],
+      [
+        0.15,
+        1
+      ],
+      [
+        0.75,
+        0.8
+      ],
+      [
+        1,
+        0.25
+      ]
+    ],
+    "alphaByAge": [
+      [
+        0,
+        0
+      ],
+      [
+        0.15,
+        0.88
+      ],
+      [
+        0.8,
+        0.85
+      ],
+      [
+        1,
+        0
+      ]
+    ],
+    "size": 0.31,
+    "colorByAge": [
+      [
+        0,
+        "#E0FFFB"
+      ],
+      [
+        0.42,
+        "#6DFBD5"
+      ],
+      [
+        1,
+        "#168EA6"
+      ]
+    ]
+  },
+  "visibility": {
+    "requireScene": false,
+    "viewDistance": 128
+  },
+  "params": {
+    "width": 21,
+    "rows": 2,
+    "depth": 0.6,
+    "wavelength": 12,
+    "amplitude": 1.2,
+    "flowSpeed": 3.6,
+    "driftSpeed": 2.3,
+    "jitter": 0.12
+  },
+  "subEffects": [
+    {
+      "trigger": "start",
+      "effect": {
+        "style": "astrorbitsparticle:wave",
+        "duration": 7,
+        "emission": {
+          "count": 178,
+          "lifetimeJitter": 0
+        },
+        "physics": {
+          "gravity": 0
+        },
+        "appearance": {
+          "sprite": "minecraft:glow",
+          "sizeByAge": [
+            [
+              0,
+              0.75
+            ],
+            [
+              0.15,
+              1
+            ],
+            [
+              0.75,
+              0.8
+            ],
+            [
+              1,
+              0.25
+            ]
+          ],
+          "alphaByAge": [
+            [
+              0,
+              0
+            ],
+            [
+              0.15,
+              0.85
+            ],
+            [
+              0.8,
+              0.78
+            ],
+            [
+              1,
+              0
+            ]
+          ],
+          "size": 0.3,
+          "colorByAge": [
+            [
+              0,
+              "#F6DEFF"
+            ],
+            [
+              0.42,
+              "#CE78F5"
+            ],
+            [
+              1,
+              "#5552CC"
+            ]
+          ]
+        },
+        "visibility": {
+          "requireScene": false,
+          "viewDistance": 128
+        },
+        "params": {
+          "width": 21,
+          "rows": 2,
+          "depth": 1.8,
+          "wavelength": 12,
+          "amplitude": 1.35,
+          "phase": 180,
+          "flowSpeed": -3,
+          "driftSpeed": 2.3,
+          "jitter": 0.12
+        }
+      }
+    }
+  ]
+}

@@ -1,0 +1,167 @@
+{
+  "style": "astrorbitsparticle:path",
+  "duration": 4.6,
+  "emission": {
+    "mode": "stream",
+    "count": 116,
+    "window": [
+      0,
+      3
+    ],
+    "lifetime": 1.45,
+    "lifetimeJitter": 0.1
+  },
+  "physics": {
+    "gravity": 0
+  },
+  "appearance": {
+    "sprite": "minecraft:end_rod",
+    "sizeByAge": [
+      [
+        0,
+        0.75
+      ],
+      [
+        0.15,
+        1
+      ],
+      [
+        0.75,
+        0.8
+      ],
+      [
+        1,
+        0.25
+      ]
+    ],
+    "alphaByAge": [
+      [
+        0,
+        0.2
+      ],
+      [
+        0.14,
+        1
+      ],
+      [
+        0.72,
+        0.82
+      ],
+      [
+        1,
+        0
+      ]
+    ],
+    "size": 0.27,
+    "colorByAge": [
+      [
+        0,
+        "#F2FCFF"
+      ],
+      [
+        0.42,
+        "#6CDEFF"
+      ],
+      [
+        1,
+        "#4359FF"
+      ]
+    ]
+  },
+  "visibility": {
+    "requireScene": false,
+    "viewDistance": 128
+  },
+  "params": {
+    "x": "-5.5-0.45*t",
+    "y": "6*t",
+    "z": 0,
+    "spread": 0.23
+  },
+  "subEffects": [
+    {
+      "trigger": "start",
+      "effect": {
+        "style": "astrorbitsparticle:path",
+        "duration": 4.6,
+        "emission": {
+          "mode": "stream",
+          "count": 116,
+          "window": [
+            0,
+            3
+          ],
+          "lifetime": 1.45,
+          "lifetimeJitter": 0.1
+        },
+        "physics": {
+          "gravity": 0
+        },
+        "appearance": {
+          "sprite": "minecraft:end_rod",
+          "sizeByAge": [
+            [
+              0,
+              0.75
+            ],
+            [
+              0.15,
+              1
+            ],
+            [
+              0.75,
+              0.8
+            ],
+            [
+              1,
+              0.25
+            ]
+          ],
+          "alphaByAge": [
+            [
+              0,
+              0.2
+            ],
+            [
+              0.14,
+              1
+            ],
+            [
+              0.72,
+              0.82
+            ],
+            [
+              1,
+              0
+            ]
+          ],
+          "size": 0.27,
+          "colorByAge": [
+            [
+              0,
+              "#E0FFFB"
+            ],
+            [
+              0.42,
+              "#6DFBD5"
+            ],
+            [
+              1,
+              "#168EA6"
+            ]
+          ]
+        },
+        "visibility": {
+          "requireScene": false,
+          "viewDistance": 128
+        },
+        "params": {
+          "x": "5.5+0.45*t",
+          "y": "6*t",
+          "z": 0,
+          "spread": 0.23
+        }
+      }
+    }
+  ]
+}

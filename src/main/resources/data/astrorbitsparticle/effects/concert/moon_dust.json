@@ -1,0 +1,85 @@
+{
+  "style": "astrorbitsparticle:ambience",
+  "duration": 18,
+  "emission": {
+    "count": 145,
+    "lifetimeJitter": 0
+  },
+  "physics": {
+    "gravity": 0
+  },
+  "appearance": {
+    "sprite": "minecraft:glow",
+    "sizeByAge": [
+      [
+        0,
+        0.75
+      ],
+      [
+        0.15,
+        1
+      ],
+      [
+        0.75,
+        0.8
+      ],
+      [
+        1,
+        0.25
+      ]
+    ],
+    "alphaByAge": [
+      [
+        0,
+        0
+      ],
+      [
+        0.18,
+        0.52
+      ],
+      [
+        0.8,
+        0.48
+      ],
+      [
+        1,
+        0
+      ]
+    ],
+    "size": 0.33,
+    "blend": "alpha",
+    "colorByAge": [
+      [
+        0,
+        "#D7E0FF"
+      ],
+      [
+        0.42,
+        "#ABA7E1"
+      ],
+      [
+        1,
+        "#847299"
+      ]
+    ]
+  },
+  "visibility": {
+    "requireScene": false,
+    "viewDistance": 128
+  },
+  "params": {
+    "box": [
+      24,
+      6,
+      13
+    ],
+    "mode": [
+      "drift",
+      "bob"
+    ],
+    "driftSpeed": 0.11,
+    "driftAmplitude": 1.2,
+    "bobAmplitude": 0.5,
+    "bobPeriod": 6
+  }
+}

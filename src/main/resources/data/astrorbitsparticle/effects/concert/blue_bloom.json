@@ -1,0 +1,77 @@
+{
+  "style": "astrorbitsparticle:spherical_burst",
+  "duration": 3.1,
+  "emission": {
+    "count": 185,
+    "lifetimeJitter": 0
+  },
+  "physics": {
+    "gravity": -0.35,
+    "drag": 0.36
+  },
+  "appearance": {
+    "sprite": "minecraft:glow",
+    "sizeByAge": [
+      [
+        0,
+        0.75
+      ],
+      [
+        0.15,
+        1
+      ],
+      [
+        0.75,
+        0.8
+      ],
+      [
+        1,
+        0.25
+      ]
+    ],
+    "alphaByAge": [
+      [
+        0,
+        0.2
+      ],
+      [
+        0.14,
+        1
+      ],
+      [
+        0.72,
+        0.82
+      ],
+      [
+        1,
+        0
+      ]
+    ],
+    "size": 0.37,
+    "blend": "alpha",
+    "colorByAge": [
+      [
+        0,
+        "#F2FCFF"
+      ],
+      [
+        0.42,
+        "#6CDEFF"
+      ],
+      [
+        1,
+        "#4359FF"
+      ]
+    ]
+  },
+  "visibility": {
+    "requireScene": false,
+    "viewDistance": 128
+  },
+  "params": {
+    "speed": 3.9,
+    "fill": 0.12,
+    "shellJitter": 0.12,
+    "flatten": 0.78
+  }
+}

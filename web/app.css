@@ -339,6 +339,12 @@ body {
 	min-height: 0;
 }
 
+.preset-group {
+	margin: 5px 0 1px;
+	font-size: 11px;
+	color: var(--muted);
+}
+
 .preset-card {
 	display: grid;
 	grid-template-columns: 26px 1fr;

@@ -1,0 +1,89 @@
+{
+  "style": "astrorbitsparticle:ring_burst",
+  "duration": 5.25,
+  "emission": {
+    "count": 138,
+    "lifetimeJitter": 0
+  },
+  "physics": {
+    "gravity": 0
+  },
+  "appearance": {
+    "sprite": "minecraft:spark_0",
+    "sizeByAge": [
+      [
+        0,
+        0.75
+      ],
+      [
+        0.15,
+        1
+      ],
+      [
+        0.75,
+        0.8
+      ],
+      [
+        1,
+        0.25
+      ]
+    ],
+    "alphaByAge": [
+      [
+        0,
+        0.2
+      ],
+      [
+        0.14,
+        1
+      ],
+      [
+        0.72,
+        0.82
+      ],
+      [
+        1,
+        0
+      ]
+    ],
+    "size": 0.34,
+    "colorByAge": [
+      [
+        0,
+        "#F6DEFF"
+      ],
+      [
+        0.42,
+        "#CE78F5"
+      ],
+      [
+        1,
+        "#5552CC"
+      ]
+    ]
+  },
+  "visibility": {
+    "requireScene": false,
+    "viewDistance": 128
+  },
+  "params": {
+    "planeNormal": [
+      0.12,
+      1,
+      0.3
+    ],
+    "radius": "5.5+2.1*sin(pi*u)",
+    "thickness": 0.32,
+    "angleJitter": 2
+  },
+  "subEffects": [
+    {
+      "trigger": "start",
+      "id": "astrorbitsparticle:concert/gold_jets"
+    },
+    {
+      "trigger": "end",
+      "id": "astrorbitsparticle:concert/strobe_bloom"
+    }
+  ]
+}
