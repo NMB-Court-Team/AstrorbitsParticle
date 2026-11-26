@@ -10,7 +10,7 @@
 
 1. 启动一次服务器，生成 `config/astrorbitsparticle/scenes.json` 和 `effects/` 下的示例定义。
 2. 用[编辑器](web/README.md)预览并下载定义，把文件放到 `config/astrorbitsparticle/effects/`。需要限制到舞台或观众区时，配置 `scenes.json` 并启用定义的 `visibility.requireScene`。
-3. 执行 `/astrorticle reload`，再用 `/astrorticle effect play <文件名>` 播放。文件名省略 `.json`。用 `/astrorticle effect list` 查看活跃特效。
+3. 执行 `/astrorticle reload`，再用 `/astrorticle effect play <ID>` 播放。输入 `play` 和空格后按 Tab，可补全已加载的特效 ID。用 `/astrorticle effect list` 查看活跃特效。
 
 ## 文档
 

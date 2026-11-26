@@ -9,6 +9,7 @@ import com.mojang.brigadier.arguments.LongArgumentType
 import com.mojang.brigadier.arguments.StringArgumentType
 import net.minecraft.commands.CommandSourceStack
 import net.minecraft.commands.Commands
+import net.minecraft.commands.SharedSuggestionProvider
 import net.minecraft.network.chat.Component
 import net.minecraft.resources.Identifier
 import net.minecraft.server.permissions.Permissions
@@ -25,6 +26,9 @@ object EffectsCommand {
 							Commands.literal("play")
 								.then(
 									Commands.argument("definition", StringArgumentType.greedyString())
+										.suggests { _, builder ->
+											SharedSuggestionProvider.suggestResource(ServerEffects.definitions().keys, builder)
+										}
 										.executes { ctx ->
 											val source = ctx.source
 											val raw = StringArgumentType.getString(ctx, "definition").trim()
