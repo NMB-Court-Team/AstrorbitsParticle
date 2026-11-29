@@ -145,6 +145,8 @@ object ServerEffects {
 		depth: Int = 0,
 		direction: Vec3? = null,
 		context: SpawnContext = SpawnContext.NONE,
+		elapsedTicks: Long = 0,
+		suppressSubEffects: Boolean = false,
 	): ServerEffect? {
 		// 上下文参与绑定，缓存键要区分，否则复用到别的碰撞点会算错方向
 		val hash = definition.source.hashCode() * 31 + contextHash(context)
@@ -168,6 +170,8 @@ object ServerEffects {
 		} else {
 			null
 		}
+		val elapsed = elapsedTicks.coerceAtLeast(0L)
+		val startTick = level.gameTime - elapsed
 		val effect = ServerEffect(
 			id = id,
 			definition = definition,
@@ -175,8 +179,8 @@ object ServerEffects {
 			dimension = level.dimension(),
 			origin = origin,
 			scale = scale,
-			startTick = level.gameTime,
-			endTick = if (definition.loop) Long.MAX_VALUE else level.gameTime + durationTicks,
+			startTick = startTick,
+			endTick = if (definition.loop) Long.MAX_VALUE else startTick + durationTicks,
 			scene = scene,
 			viewDirection = viewDirection,
 			durationTicks = durationTicks,
@@ -190,14 +194,15 @@ object ServerEffects {
 		// 频谱扫描每 10 tick 一次，新建特效要立刻下发，否则会跳过开头
 		for (player in level.server.playerList.players) {
 			if (!isEligible(player, effect, false)) continue
-			sendStart(player, effect, 0L)
+			sendStart(player, effect, elapsed)
 			effect.subscribers += player.uuid
 		}
+		net.astrorbits.api.AstrorbitsParticleEvents.publishPlay(effect)
 		AstrorbitsParticle.logger.info(
 			"[effect] spawned {} id={} depth={} scene={} origin={}",
 			definition.style, id, depth, scene?.id ?: "-", origin,
 		)
-		if (depth < MAX_SUB_DEPTH) {
+		if (!suppressSubEffects && depth < MAX_SUB_DEPTH) {
 			for (child in resolveLinks(definition, SubEffectTrigger.START)) {
 				play(child, level, origin, scale, depth = depth + 1, direction = direction, context = context)
 			}
@@ -208,6 +213,7 @@ object ServerEffects {
 	fun stop(id: Long): Boolean {
 		val effect = effects.remove(id) ?: return false
 		particleEnds.remove(id)
+		net.astrorbits.api.AstrorbitsParticleEvents.publishStop(id, false)
 		val level = server?.getLevel(effect.dimension) ?: return true
 		val payload = EffectStopPayload(longArrayOf(id), true)
 		for (uuid in effect.subscribers) {
@@ -222,6 +228,7 @@ object ServerEffects {
 		val ids = effects.keys.toLongArray()
 		if (ids.isEmpty()) return
 		effects.clear()
+		ids.forEach { net.astrorbits.api.AstrorbitsParticleEvents.publishStop(it, false) }
 		particleEnds.clear()
 		val payload = EffectStopPayload(ids, true)
 		server?.playerList?.players?.forEach { ServerPlayNetworking.send(it, payload) }
@@ -306,7 +313,9 @@ object ServerEffects {
 
 	/** 立即清空服务端与客户端的全部特效，并让客户端丢弃定义缓存；下次启动会重发定义。 */
 	fun clear() {
+		val ids = effects.keys.toLongArray()
 		effects.clear()
+		ids.forEach { net.astrorbits.api.AstrorbitsParticleEvents.publishStop(it, false) }
 		particleEnds.clear()
 		sentDefinitions.clear()
 		server?.playerList?.players?.forEach { ServerPlayNetworking.send(it, EffectClearPayload()) }
@@ -480,6 +489,7 @@ object ServerEffects {
 			if (effect.endTick == Long.MAX_VALUE || now < effect.endTick) continue
 			iterator.remove()
 			particleEnds.remove(effect.id)
+			net.astrorbits.api.AstrorbitsParticleEvents.publishStop(effect.id, true)
 			// 自然结束也保留已有粒子；每颗粒子按自己的寿命结束，不在 duration 处整批消失。
 			val payload = EffectStopPayload(longArrayOf(effect.id), true)
 			for (uuid in effect.subscribers) {

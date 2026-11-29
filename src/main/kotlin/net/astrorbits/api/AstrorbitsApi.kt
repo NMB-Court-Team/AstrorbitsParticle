@@ -100,6 +100,36 @@ object AstrorbitsApi {
 		direction: Vec3?,
 	): Long? = ServerEffects.play(definition, level, origin, scale, seed, direction = direction)?.id
 
+	/**
+	 * 从定义中间开始播放，并且不再展开 START 子效果。
+	 *
+	 * 重播已经逐条记下的实例时使用。[elapsedTicks] 是已经过去的 tick，0 表示从头。
+	 * 非循环且已经超过寿命时返回 null。
+	 */
+	@JvmStatic
+	fun spawnRecorded(
+		definition: EffectDefinition,
+		level: ServerLevel,
+		origin: Vec3,
+		scale: Float,
+		seed: Long?,
+		direction: Vec3?,
+		elapsedTicks: Long,
+	): Long? {
+		val durationTicks = (definition.duration * 20f).toLong().coerceAtLeast(1)
+		if (!definition.loop && elapsedTicks >= durationTicks) return null
+		return ServerEffects.play(
+			definition,
+			level,
+			origin,
+			scale,
+			seed,
+			direction = direction,
+			elapsedTicks = elapsedTicks,
+			suppressSubEffects = true,
+		)?.id
+	}
+
 	@JvmStatic
 	fun spawn(definition: EffectDefinition, level: ServerLevel, origin: Vec3): Long? =
 		spawn(definition, level, origin, 1f, null)
